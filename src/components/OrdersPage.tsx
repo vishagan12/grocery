@@ -4,7 +4,6 @@ import React, { useState } from 'react';
 import { useStore } from '@/context/StoreContext';
 import { t } from '@/data/translations';
 import { products } from '@/data/products';
-import { supabase } from '@/lib/supabase';
 import {
   Package,
   Bike,
@@ -13,9 +12,7 @@ import {
   MapPin,
   Phone,
   Receipt,
-  RotateCcw,
   Sparkles,
-  Store,
   ChevronRight,
   ShieldCheck,
   Printer,
@@ -35,7 +32,6 @@ import {
 
 const milestoneKeys = [
   'orderPlaced',
-  'acceptedByCounter',
   'packingItems',
   'outForDelivery',
   'delivered',
@@ -43,7 +39,6 @@ const milestoneKeys = [
 
 const milestoneTitlesTa = [
   'ஆர்டர் பதிவானது',
-  'கவுண்டரில் ஏற்கப்பட்டது',
   'பொருட்கள் பேக் செய்யப்படுகிறது',
   'டெலிவரிக்கு புறப்பட்டது',
   'வெற்றிகரமாக டெலிவரி செய்யப்பட்டது',
@@ -53,10 +48,6 @@ const milestoneDescriptions = [
   {
     en: 'Your order has been received by Sri Amman Supermarket system.',
     ta: 'உங்கள் ஆர்டர் ஸ்ரீ அம்மன் சூப்பர்மார்க்கெட் சிஸ்டத்தில் பெறப்பட்டது.',
-  },
-  {
-    en: 'Counter supervisor confirmed and verified items in stock.',
-    ta: 'கவுண்டர் மேற்பார்வையாளர் பொருட்களை சரிபார்த்து ஏற்றுக்கொண்டார்.',
   },
   {
     en: 'Quality checked, sealed hygienic packing in progress.',
@@ -74,7 +65,6 @@ const milestoneDescriptions = [
 
 const milestoneIcons = [
   CheckCircle2,
-  Store,
   Package,
   Bike,
   CheckCircle2,
@@ -86,25 +76,25 @@ export default function OrdersPage() {
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState(false);
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
-  const [statusUpdating, setStatusUpdating] = useState(false);
 
   const activeOrder = state.orders.find((o) => o.id === selectedOrderId) || state.orders[0];
 
   // Task 11: Customer visibility-aware polling every 15s instead of persistent WebSocket
   React.useEffect(() => {
-    if (!activeOrder || activeOrder.status >= 4) return;
+    if (!activeOrder || activeOrder.status >= 3) return;
     let isMounted = true;
 
     const pollOrderStatus = async () => {
       if (typeof document !== 'undefined' && document.hidden) return;
       if (!isMounted) return;
       try {
-        const { data } = await supabase
-          .from('orders')
-          .select('id, status')
-          .eq('id', activeOrder.id)
-          .single();
-
+        const response = await fetch('/api/orders?orderId=' + encodeURIComponent(activeOrder.id), {
+          headers: activeOrder.orderSecret ? { 'x-order-secret': activeOrder.orderSecret } : undefined,
+          cache: 'no-store',
+        });
+        if (!response.ok) return;
+        const { orders } = await response.json();
+        const data = orders?.[0];
         if (data && typeof data.status === 'number' && isMounted) {
           if (data.status !== activeOrder.status) {
             dispatch({
@@ -119,6 +109,7 @@ export default function OrdersPage() {
       }
     };
 
+    void pollOrderStatus();
     const interval = setInterval(pollOrderStatus, 15000);
 
     const handleVisibility = () => {
@@ -162,34 +153,6 @@ export default function OrdersPage() {
       </section>
     );
   }
-
-  const handleAdvanceStatus = async () => {
-    setStatusUpdating(true);
-    const nextStatus = activeOrder.status >= 4 ? 0 : activeOrder.status + 1;
-    if (activeOrder.status >= 4) {
-      dispatch({
-        type: 'LOAD_STATE',
-        state: {
-          orders: state.orders.map((o) => (o.id === activeOrder.id ? { ...o, status: 0 } : o)),
-        },
-      });
-      showToast(lang === 'ta' ? 'டெமோ மீண்டும் தொடங்கப்பட்டது' : 'Demo status restarted');
-    } else {
-      dispatch({ type: 'ADVANCE_ORDER', orderId: activeOrder.id });
-      showToast(
-        lang === 'ta'
-          ? `ஆர்டர் நிலை: ${milestoneTitlesTa[nextStatus]}`
-          : `Order Status: ${milestoneKeys[nextStatus]}`
-      );
-    }
-    try {
-      await supabase.from('orders').update({ status: nextStatus }).eq('id', activeOrder.id);
-    } catch {
-      // offline / mock fallback
-    } finally {
-      setTimeout(() => setStatusUpdating(false), 250);
-    }
-  };
 
   const handleCopyOrderId = () => {
     if (navigator?.clipboard?.writeText) {
@@ -325,7 +288,7 @@ export default function OrdersPage() {
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-emerald-50 text-emerald-800 border border-emerald-200/80">
                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping shrink-0" />
                 <span className="tracking-wide">
-                  {activeOrder.status >= 4
+                  {activeOrder.status === 4 ? (lang === 'ta' ? 'ஆர்டர் ரத்து செய்யப்பட்டது' : 'Order cancelled') : activeOrder.status === 3
                     ? lang === 'ta'
                       ? 'டெலிவரி முடிந்தது'
                       : 'Delivered'
@@ -375,18 +338,6 @@ export default function OrdersPage() {
               <span>{lang === 'ta' ? 'பில் ரசீது' : 'View Bill'}</span>
             </button>
 
-            {/* Advance Status Demo Tool */}
-            <button
-              type="button"
-              onClick={handleAdvanceStatus}
-              disabled={statusUpdating}
-              className="inline-flex items-center justify-center gap-2 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-500 hover:to-amber-600 text-amber-950 px-4 py-2.5 rounded-xl font-black text-xs shadow-md shadow-amber-500/20 transition-all border border-amber-600/20 active:scale-98"
-            >
-              <RotateCcw className={`w-3.5 h-3.5 ${statusUpdating ? 'animate-spin' : ''}`} />
-              <span>
-                {activeOrder.status >= 4 ? t('restartDemo', lang) : t('demoAdvance', lang)}
-              </span>
-            </button>
           </div>
         </div>
 
@@ -454,16 +405,16 @@ export default function OrdersPage() {
                     <span className="font-extrabold text-apple">₹{o.total}</span>
                     <span
                       className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
-                        o.status >= 4
+                        o.status === 3
                           ? 'bg-emerald-500/20 text-emerald-300'
                           : 'bg-amber-400/20 text-amber-300'
                       }`}
                     >
-                      {o.status >= 4
+                      {o.status === 4 ? (lang === 'ta' ? 'ரத்து' : 'Cancelled') : o.status === 3
                         ? lang === 'ta'
                           ? 'முடிந்தது'
                           : 'Delivered'
-                        : `Step ${o.status + 1}/5`}
+                        : `Step ${o.status + 1}/4`}
                     </span>
                   </button>
                 );
@@ -489,7 +440,7 @@ export default function OrdersPage() {
                       <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500" />
                     </span>
                     <span>
-                      {activeOrder.status >= 4
+                      {activeOrder.status === 4 ? (lang === 'ta' ? 'ஆர்டர் ரத்து செய்யப்பட்டது' : 'Order cancelled') : activeOrder.status === 3
                         ? lang === 'ta'
                           ? 'டெலிவரி நிறைவடைந்தது'
                           : 'Order Completed'
@@ -499,14 +450,14 @@ export default function OrdersPage() {
                     </span>
                   </div>
                   <h2 className="text-xl sm:text-2xl md:text-3xl font-black text-white tracking-tight leading-tight mb-2 break-words drop-shadow-sm">
-                    {activeOrder.status >= 4
+                    {activeOrder.status === 4 ? (lang === 'ta' ? 'ஆர்டர் ரத்து செய்யப்பட்டது' : 'Order cancelled') : activeOrder.status === 3
                       ? lang === 'ta'
                         ? 'பொருட்கள் வழங்கப்பட்டது!'
                         : 'Order Delivered!'
                       : t('orderConfirmed', lang)}
                   </h2>
                   <p className="text-emerald-100/95 text-xs sm:text-sm font-semibold leading-relaxed">
-                    {activeOrder.status >= 4
+                    {activeOrder.status === 4 ? (lang === 'ta' ? 'ஆர்டர் ரத்து செய்யப்பட்டது' : 'Order cancelled') : activeOrder.status === 3
                       ? lang === 'ta'
                         ? 'ஸ்ரீ அம்மன் சூப்பர்மார்க்கெட்டில் வாங்கியதற்கு நன்றி!'
                         : 'Thank you for shopping with Sri Amman Supermarket!'
@@ -520,7 +471,7 @@ export default function OrdersPage() {
                       {lang === 'ta' ? 'எதிர்பார்க்கப்படும் நேரம்' : 'Estimated Arrival'}
                     </p>
                     <p className="text-2xl sm:text-3xl font-black text-amber-300 leading-tight drop-shadow-xs">
-                      {activeOrder.status >= 4 ? (
+                      {activeOrder.status === 4 ? '—' : activeOrder.status === 3 ? (
                         <span className="text-emerald-300">0 Mins</span>
                       ) : (
                         `~${state.location.deliveryMins || 20} Mins`
@@ -563,12 +514,12 @@ export default function OrdersPage() {
                   </p>
                 </div>
                 <span className="text-xs font-mono font-bold text-slate-600 bg-slate-100 px-3 py-1 rounded-xl whitespace-nowrap shrink-0 border border-slate-200/80">
-                  Stage {activeOrder.status + 1} of 5
+                  {activeOrder.status === 4 ? (lang === 'ta' ? 'ஆர்டர் ரத்து செய்யப்பட்டது' : 'Order cancelled') : `Stage ${activeOrder.status + 1} of 4`}
                 </span>
               </div>
 
               <div className="space-y-0 relative">
-                {milestoneKeys.map((key, i) => {
+                {activeOrder.status !== 4 && milestoneKeys.map((key, i) => {
                   const isCompleted = activeOrder.status > i;
                   const isActive = activeOrder.status === i;
                   const isPending = activeOrder.status < i;

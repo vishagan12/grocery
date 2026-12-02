@@ -88,9 +88,8 @@ export default function ProfilePage() {
 
   // Coupons
   const coupons = [
-    { code: 'AMMAN50', desc: 'Flat ₹50 OFF on orders above ₹499', expires: 'Valid till 31 Oct' },
-    { code: 'FREEDEL', desc: 'Free express 20-min delivery on any order', expires: 'No minimum order' },
-    { code: 'MALIGAI100', desc: 'Flat ₹100 OFF on Monthly Kudumba Grocery Bundles', expires: 'Valid once per month' },
+    { code: 'MADURAI50', desc: '₹50 off orders of ₹499 or more', expires: 'Minimum subtotal ₹499' },
+    { code: 'FIRST10', desc: '10% off, up to ₹100', expires: 'Minimum subtotal ₹299' },
   ];
 
   // Load saved state from localStorage

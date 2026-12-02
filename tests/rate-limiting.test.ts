@@ -113,6 +113,7 @@ describe('PHASE 1: Rate Limiting & Protection Suite', () => {
       formStartTime: Date.now() - 3000,
     });
     assert.equal(botHoneypot.isBot, true);
+    assert.ok(botHoneypot.reason);
     assert.match(botHoneypot.reason, /Honeypot/);
 
     const botFast = verifyBotProtection({
@@ -121,6 +122,7 @@ describe('PHASE 1: Rate Limiting & Protection Suite', () => {
       minTimeMs: 400,
     });
     assert.equal(botFast.isBot, true);
+    assert.ok(botFast.reason);
     assert.match(botFast.reason, /Submission too rapid/);
   });
 

@@ -9,7 +9,7 @@ export const translations: TranslationMap = {
   locationDeliverTo: { en: 'Deliver to:', ta: 'டெலிவரி:' },
   changeLocation: { en: 'Change Location', ta: 'இருப்பிடம் மாற்று' },
   deliveringWithin: { en: 'Delivering within 5 km radius in Madurai', ta: 'மதுரையில் 5 கி.மீ. சுற்றளவில் விரைவு டெலிவரி' },
-  freeDelivery: { en: 'Free Delivery on orders above ₹499', ta: '₹499 மேல் ஆர்டருக்கு இலவச டெலிவரி' },
+  freeDelivery: { en: 'Free delivery on orders of ₹299 or more after discounts', ta: 'தள்ளுபடிக்குப் பின் ₹299 முதல் இலவச டெலிவரி' },
   storeHours: { en: 'Open Daily: 7:30 AM – 10:00 PM', ta: 'தினசரி: காலை 7:30 – இரவு 10:00' },
   helpline: { en: 'Help: +91 98765 43210', ta: 'உதவி எண்: +91 98765 43210' },
 

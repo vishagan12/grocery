@@ -5,7 +5,7 @@ describe('PHASE 2: Order Safety & Concurrency Suite', () => {
   it('1. Idempotency: Multiple requests with identical key return the identical order without duplication', () => {
     const ordersDb = new Map();
     
-    function placeOrderSimulated(payload) {
+    function placeOrderSimulated(payload: { idempotencyKey: string; total: number }) {
       if (ordersDb.has(payload.idempotencyKey)) {
         return {
           ...ordersDb.get(payload.idempotencyKey),

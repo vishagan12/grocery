@@ -234,3 +234,15 @@ Before opening the storefront to live shoppers, complete these account and confi
 5. **Google Business Profile:**
    - Claim and verify the physical Google Business profile for Sri Amman Supermarket in Madurai.
    - Link website URL to `https://sriammansupermarket.in`.
+
+## Launch gates added after staging schema verification
+
+- [ ] Deploy the updated checkout and tracking code to Vercel Preview. Verify the deployment commit before submitting a test order.
+- [ ] Verify a failed checkout keeps the cart intact, a double-click creates one order, and retry after a lost response returns the same receipt.
+- [ ] Test a variant above and below the five-unit availability cutoff. Verify the displayed checkout and receipt totals against Supabase around the ₹299 post-coupon threshold.
+- [ ] Verify that customers see delivered and cancelled as distinct states, that guest tracking works with the original receipt, and that other accounts cannot read a customer's order.
+- [ ] Check English and Tamil checkout on mobile and desktop, including keyboard navigation, slow connections, empty stock, an out-of-zone address, and a failed payment.
+- [ ] Establish a reproducible schema baseline for both environments. Verify the baseline on a disposable database before migrating production.
+- [ ] Upgrade Next.js to a supported release and rerun the dependency audit and staging flows.
+- [ ] Verify a captured Razorpay payment updates exactly one order and that duplicate webhooks, failed payments, and refunds reconcile with the dashboard.
+- [ ] Verify database and product image recovery, and rehearse disabling checkout during an incident.

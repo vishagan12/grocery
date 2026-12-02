@@ -6,7 +6,7 @@ import { t } from '@/data/translations';
 import { products, impulseEssentials } from '@/data/products';
 import { IconCart, IconTruck } from '@/components/Icons';
 import { useDialog } from '@/hooks/useDialog';
-import { FREE_DELIVERY_THRESHOLD } from '@/lib/brand';
+import { FREE_DELIVERY_THRESHOLD, getCouponDiscount } from '@/lib/brand';
 
 export default function CartDrawer() {
   const {
@@ -29,23 +29,20 @@ export default function CartDrawer() {
   if (!state.cartOpen) return null;
 
   const subtotal = getCartSubtotal();
-  const remaining = Math.max(0, FREE_DELIVERY_THRESHOLD - subtotal);
-  const progress = Math.min(100, (subtotal / FREE_DELIVERY_THRESHOLD) * 100);
+  const discount = getCouponDiscount(state.appliedCoupon, subtotal);
+  const eligibleSubtotal = subtotal - discount;
+  const remaining = Math.max(0, FREE_DELIVERY_THRESHOLD - eligibleSubtotal);
+  const progress = Math.min(100, (eligibleSubtotal / FREE_DELIVERY_THRESHOLD) * 100);
 
   const handleApplyCoupon = (e: React.FormEvent) => {
     e.preventDefault();
     const code = couponCode.trim().toUpperCase();
-    if (code === 'AMMAN50' || code === 'AMMA50' || code === 'SAVE50') {
-      dispatch({ type: 'APPLY_COUPON', code, discount: 50 });
-      showToast(t('couponApplied', lang, { amount: 50 }));
-    } else if (code === 'FREEDEL') {
-      dispatch({ type: 'APPLY_COUPON', code, discount: 30 });
-      showToast(lang === 'ta' ? 'இலவச டெலிவரி கூப்பன் சேர்க்கப்பட்டது (ரூ. 30 தள்ளுபடி)' : 'Free delivery coupon applied (₹30 OFF)');
-    } else if (code === 'MALIGAI100') {
-      dispatch({ type: 'APPLY_COUPON', code, discount: 100 });
-      showToast(lang === 'ta' ? 'ரூ. 100 மளிகை தள்ளுபடி சேர்க்கப்பட்டது' : 'Flat ₹100 grocery discount applied');
+    const discount = getCouponDiscount(code, subtotal);
+    if (discount > 0) {
+      dispatch({ type: 'APPLY_COUPON', code, discount });
+      showToast(t('couponApplied', lang, { amount: discount }));
     } else {
-      showToast(lang === 'ta' ? 'தவறான கூப்பன் குறியீடு' : 'Invalid coupon code. Try AMMAN50');
+      showToast(lang === 'ta' ? 'இந்த ஆர்டருக்கு கூப்பன் பொருந்தாது.' : 'This coupon is unavailable for the current cart.');
     }
   };
 
@@ -320,7 +317,7 @@ export default function CartDrawer() {
                   autoComplete="off"
                   autoCapitalize="characters"
                   spellCheck={false}
-                  placeholder={lang === 'ta' ? 'கூப்பன் (எ.கா. AMMAN50)' : 'Coupon Code (e.g. AMMAN50)'}
+                  placeholder={lang === 'ta' ? 'கூப்பன் (எ.கா. MADURAI50)' : 'Coupon Code (e.g. MADURAI50)'}
                   className="flex-1 min-w-0 min-h-[44px] text-xs border border-slate-300 bg-[#FFFFFF] rounded-xl px-3 py-2 font-semibold text-brand-slate outline-none focus:border-brand-forest focus:ring-2 focus:ring-apple/40 uppercase placeholder:normal-case placeholder:text-slate-500"
                 />
                 <button
@@ -347,10 +344,10 @@ export default function CartDrawer() {
                 <span>{t('productDiscount', lang)}</span>
                 <span className="font-bold">-₹{getCartDiscount()}</span>
               </div>
-              {state.couponDiscount > 0 && (
+              {discount > 0 && (
                 <div className="flex justify-between text-brand-deep font-bold">
                   <span>Promo {state.appliedCoupon} Discount</span>
-                  <span>-₹{state.couponDiscount}</span>
+                  <span>-₹{discount}</span>
                 </div>
               )}
               <div className="flex justify-between text-brand-slate/70">

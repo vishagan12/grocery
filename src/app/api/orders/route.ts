@@ -1,14 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { supabase } from '@/lib/supabase';
-import { createServerAdminClient } from '@/lib/serverAuth';
+import { createServerAdminClient, createServerSupabaseClient } from '@/lib/serverAuth';
 import { calculateDistanceKm, DEFAULT_SHOP_COORDS } from '@/lib/geofence';
-import { sanitizeInput, withExponentialBackoff } from '@/lib/resilience';
-import { logger, enqueueDeadLetter, handleApiError } from '@/lib/logger';
-import { products } from '@/data/products';
-import { FREE_DELIVERY_THRESHOLD } from '@/lib/brand';
-import { applyOrderOverlay } from '@/lib/order-utils';
+import { sanitizeInput } from '@/lib/resilience';
+import { logger } from '@/lib/logger';
 import {
   RATE_LIMITS,
   checkRateLimit,
@@ -18,8 +14,7 @@ import {
 
 const OrderItemSchema = z.object({
   productId: z.string().min(1, 'Product ID is required'),
-  variantIndex: z.number().int().nonnegative().optional(),
-  variantLabel: z.string().optional(),
+  variantLabel: z.string().min(1).max(150),
   quantity: z.number().int().min(1, 'Quantity must be at least 1').max(20, 'Quantity cannot exceed 20'),
 });
 
@@ -30,7 +25,7 @@ const PlaceOrderSchema = z.object({
   address: z.string().min(5, 'Delivery address must be at least 5 characters').max(300),
   lat: z.number().refine((val) => !isNaN(val), 'Invalid latitude'),
   lng: z.number().refine((val) => !isNaN(val), 'Invalid longitude'),
-  items: z.array(OrderItemSchema).min(1, 'Order must contain at least one item'),
+  items: z.array(OrderItemSchema).min(1, 'Order must contain at least one item').max(100),
   paymentMethod: z.enum(['cod', 'upi']).optional().default('cod'),
   deliverySlot: z.string().max(50).optional().default('express'),
   appliedCoupon: z.string().max(30).nullable().optional(),
@@ -184,288 +179,85 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // 6. Validate Items Array
-  if (!Array.isArray(items) || items.length === 0) {
-    return NextResponse.json(
-      { error: 'Order must contain at least one item.' },
-      { status: 400, headers: { 'x-request-id': requestId } }
-    );
-  }
-
-  // 7. Authoritative Server-Side Price, Variant & Stock Computation
-  // Never trust prices, discounts, or totals submitted by the client!
-  let serverSubtotal = 0;
-  let serverMrpTotal = 0;
-  const validatedItems: Array<{
-    productId: string;
-    variantLabel: string;
-    unitPrice: number;
-    unitMrp: number;
-    quantity: number;
-    itemTotal: number;
-  }> = [];
-
-  for (const item of items) {
-    const qty = parseInt(String(item.quantity), 10);
-    if (isNaN(qty) || qty < 1 || qty > 20) {
-      return NextResponse.json(
-        { error: `Invalid quantity for product ${item.productId}. Must be between 1 and 20.` },
-        { status: 400, headers: { 'x-request-id': requestId } }
-      );
-    }
-
-    const matchedProduct = products.find((p) => p.id === item.productId);
-    if (!matchedProduct) {
-      return NextResponse.json(
-        { error: `Product ID '${item.productId}' not found in active catalog.` },
-        { status: 400, headers: { 'x-request-id': requestId } }
-      );
-    }
-
-    let variant = matchedProduct.variants[0];
-    if (typeof item.variantIndex === 'number' && matchedProduct.variants[item.variantIndex]) {
-      variant = matchedProduct.variants[item.variantIndex];
-    } else if (item.variantLabel) {
-      const found = matchedProduct.variants.find((v) => v.label.toLowerCase() === item.variantLabel?.toLowerCase());
-      if (found) variant = found;
-    }
-
-    const itemPriceTotal = variant.price * qty;
-    const itemMrpTotal = variant.mrp * qty;
-
-    serverSubtotal += itemPriceTotal;
-    serverMrpTotal += itemMrpTotal;
-
-    validatedItems.push({
-      productId: matchedProduct.id,
-      variantLabel: variant.label,
-      unitPrice: variant.price,
-      unitMrp: variant.mrp,
-      quantity: qty,
-      itemTotal: itemPriceTotal,
-    });
-  }
-
-  // 8. Server-Side Coupon & Delivery Fee Calculation
-  let serverCouponDiscount = 0;
-  if (appliedCoupon) {
-    const cleanCoupon = appliedCoupon.trim().toUpperCase();
-    if (cleanCoupon === 'AMMAN50' || cleanCoupon === 'AMMA50' || cleanCoupon === 'SAVE50') {
-      serverCouponDiscount = 50;
-    } else if (cleanCoupon === 'FREEDEL') {
-      serverCouponDiscount = 30;
-    } else if (cleanCoupon === 'MALIGAI100') {
-      serverCouponDiscount = 100;
-    }
-  }
-
-  const catalogDiscount = Math.max(0, serverMrpTotal - serverSubtotal);
-  const totalDiscount = catalogDiscount + serverCouponDiscount;
-
-  // Free delivery above the threshold or if coupon FREEDEL is used
-  const serverDeliveryFee = serverSubtotal >= FREE_DELIVERY_THRESHOLD || appliedCoupon?.toUpperCase() === 'FREEDEL' ? 0 : 30;
-  const serverFinalTotal = Math.max(0, serverSubtotal - serverCouponDiscount + serverDeliveryFee);
-
-  // 9. Generate Secure Order Identifiers & Secrets (IDOR Protection)
-  let orderId = `#SAS-${1000 + Math.floor(Math.random() * 9000)}`;
-  let orderSecret = crypto.randomUUID();
-
-  // 10. Atomic Execution with Retry & Dead Letter Queue Fallback
   try {
-    await withExponentialBackoff(
-      async () => {
-        // Attempt Atomic RPC defined in Supabase via server-privileged client
-        const dbClient = process.env.SUPABASE_SERVICE_ROLE_KEY ? createServerAdminClient() : supabase;
-        const rpcItems = validatedItems.map((v) => ({
-          product_id: v.productId,
-          variant_label: v.variantLabel,
-          quantity: v.quantity,
-        }));
+    const { data: { user }, error: sessionError } = await createServerSupabaseClient(req).auth.getUser();
+    if (sessionError && sessionError.name !== 'AuthSessionMissingError') {
+      return NextResponse.json({ error: 'Could not verify your session. Please try again.' }, { status: 503 });
+    }
 
-        const rpcResult = await dbClient.rpc('place_order_atomic', {
-          p_idempotency_key: idempotencyKey,
-          p_customer_name: customerName ? sanitizeInput(customerName, 100) : null,
-          p_phone: formattedPhone,
-          p_address: sanitizedAddress,
-          p_lat: lat,
-          p_lng: lng,
-          p_distance_km: serverDistanceKm,
-          p_payment_method: paymentMethod,
-          p_delivery_slot: deliverySlot,
-          p_coupon_code: appliedCoupon || null,
-          p_items: rpcItems,
-          p_is_for_someone_else: !!isForSomeoneElse,
-          p_recipient_name: sanitizedRecipientName,
-          p_recipient_phone: formattedRecipientPhone,
-        });
+    const { data: order, error } = await createServerAdminClient().rpc('place_order_atomic', {
+      p_idempotency_key: idempotencyKey,
+      p_user_id: user?.id ?? null,
+      p_customer_name: customerName ? sanitizeInput(customerName, 100) : null,
+      p_phone: formattedPhone,
+      p_address: sanitizedAddress,
+      p_lat: lat,
+      p_lng: lng,
+      p_distance_km: serverDistanceKm,
+      p_payment_method: paymentMethod,
+      p_delivery_slot: deliverySlot,
+      p_coupon_code: appliedCoupon || null,
+      p_items: items.map(({ productId, variantLabel, quantity }) => ({
+        product_id: productId,
+        variant_label: variantLabel,
+        quantity,
+      })),
+      p_is_for_someone_else: isForSomeoneElse,
+      p_recipient_name: sanitizedRecipientName,
+      p_recipient_phone: formattedRecipientPhone,
+    });
 
-        if (rpcResult.data && !rpcResult.error) {
-          if (rpcResult.data.order_id) orderId = rpcResult.data.order_id;
-          if (rpcResult.data.order_secret) orderSecret = rpcResult.data.order_secret;
-          return;
-        }
-
-        // Fallback to direct relational insert if RPC is not present
-        if (rpcResult.error) {
-          const { error: orderError } = await supabase.from('orders').insert({
-            id: orderId,
-            phone: formattedPhone,
-            customer_name: customerName ? sanitizeInput(customerName, 100) : null,
-            address: sanitizedAddress,
-            subtotal: serverSubtotal,
-            discount: totalDiscount,
-            delivery_fee: serverDeliveryFee,
-            total: serverFinalTotal,
-            payment_method: paymentMethod,
-            payment_status: 'pending',
-            status: 0,
-            delivery_slot: deliverySlot,
-            idempotency_key: idempotencyKey,
-            order_secret: orderSecret,
-            is_for_someone_else: !!isForSomeoneElse,
-            recipient_name: sanitizedRecipientName,
-            recipient_phone: formattedRecipientPhone,
-          });
-
-          if (orderError) throw orderError;
-
-          const orderItemsPayload = validatedItems.map((v) => ({
-            order_id: orderId,
-            product_id: v.productId,
-            variant_label: v.variantLabel,
-            price: v.unitPrice,
-            quantity: v.quantity,
-          }));
-
-          const { error: itemsError } = await supabase.from('order_items').insert(orderItemsPayload);
-          if (itemsError) throw itemsError;
-        }
-      },
-      {
-        maxRetries: 2,
-        baseDelayMs: 250,
+    if (error || !order?.order_id) {
+      logger.error('ORDER_PLACEMENT_FAILED', 'Atomic order placement failed', { code: error?.code }, requestId);
+      if (error?.code === '55000' || error?.code === 'P0002') {
+        return NextResponse.json({ error: 'Stock or store availability changed. Please check your cart.' }, { status: 409 });
       }
-    );
+      if (error?.code === '22023') {
+        return NextResponse.json({ error: 'Check your cart and delivery details.' }, { status: 400 });
+      }
+      return NextResponse.json({ error: 'Order could not be confirmed. Please retry.' }, { status: 503 });
+    }
 
-    logger.info('ORDER_PLACED_SUCCESS', `Order ${orderId} created successfully`, {
-      orderId,
-      phone: formattedPhone,
-      total: serverFinalTotal,
-      distanceKm: serverDistanceKm,
-      isForSomeoneElse: !!isForSomeoneElse,
-    }, requestId);
-
-    return NextResponse.json(
-      {
-        orderId,
-        orderSecret,
-        subtotal: serverSubtotal,
-        discount: totalDiscount,
-        deliveryFee: serverDeliveryFee,
-        total: serverFinalTotal,
-        distanceKm: serverDistanceKm,
-        status: 0,
-        isForSomeoneElse: !!isForSomeoneElse,
-        recipientName: sanitizedRecipientName,
-        recipientPhone: formattedRecipientPhone,
-        message: 'Order placed successfully',
-      },
-      { status: 201, headers: { 'x-request-id': requestId } }
-    );
-  } catch (err: unknown) {
-    const errorMsg = err instanceof Error ? err.message : String(err);
-
-    // Save to Dead Letter Queue so order event is never lost
-    await enqueueDeadLetter('ORDER_PLACEMENT_FAILED', body, errorMsg);
-
-    logger.error('ORDER_PLACEMENT_EXCEPTION', 'Failed to place order in Supabase', {
-      error: errorMsg,
-      orderId,
-      phone: formattedPhone,
-    }, requestId);
-
-    // Return authoritative order creation with local tracking fallback for client
-    return NextResponse.json(
-      {
-        orderId,
-        orderSecret,
-        subtotal: serverSubtotal,
-        discount: totalDiscount,
-        deliveryFee: serverDeliveryFee,
-        total: serverFinalTotal,
-        distanceKm: serverDistanceKm,
-        status: 0,
-        queuedForSync: true,
-      },
-      { status: 201, headers: { 'x-request-id': requestId } }
-    );
+    return NextResponse.json({
+      orderId: order.order_id,
+      orderSecret: order.order_secret,
+      subtotal: Number(order.subtotal),
+      discount: Number(order.discount),
+      deliveryFee: Number(order.delivery_fee),
+      total: Number(order.total),
+      status: order.status,
+    }, { status: 201, headers: { 'x-request-id': requestId } });
+  } catch {
+    logger.error('ORDER_PLACEMENT_EXCEPTION', 'Order confirmation unavailable', {}, requestId);
+    return NextResponse.json({ error: 'Order could not be confirmed. Please retry.' }, { status: 503 });
   }
 }
 
-/**
- * GET /api/orders?phone=<phone>&secret=<orderSecret>
- * IDOR Protection: Requires matching phone and secret before exposing order details.
- */
 export async function GET(req: NextRequest) {
-  const requestId = req.headers.get('x-request-id') || crypto.randomUUID();
-  const { searchParams } = new URL(req.url);
-
-  const phone = searchParams.get('phone')?.trim();
-  const secret = searchParams.get('secret')?.trim();
-  const orderId = searchParams.get('orderId')?.trim();
-
-  // Rule 7: STOP THE PHONE-NUMBER ORDER LOOKUP
-  // Remove the GET /api/orders?phone= lookup of other people's data.
-  // Until Phase B2 (customer login) exists, make that route return 401 for unauthenticated callers.
-  if (phone && !secret) {
-    return NextResponse.json(
-      { error: 'Unauthorized: Phone lookup without authentication is disabled.' },
-      { status: 401, headers: { 'x-request-id': requestId } }
-    );
-  }
-
-  if (!secret) {
-    return NextResponse.json(
-      { error: 'Unauthorized: Authentication or order secret required.' },
-      { status: 401, headers: { 'x-request-id': requestId } }
-    );
+  const orderId = req.nextUrl.searchParams.get('orderId');
+  const secret = req.headers.get('x-order-secret');
+  const headers = { 'Cache-Control': 'private, no-store' };
+  if (!orderId || orderId.length > 100) {
+    return NextResponse.json({ error: 'Order ID required' }, { status: 401, headers });
   }
 
   try {
-    let query = supabase.from('orders').select('*, order_items(*)');
-
-    if (orderId && secret) {
-      const isValidUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(secret);
-      if (!isValidUuid) {
-        return NextResponse.json({ orders: [] }, { status: 200, headers: { 'x-request-id': requestId } });
-      }
-      query = query.eq('id', orderId).eq('order_secret', secret);
-    } else {
-      return NextResponse.json(
-        { error: 'Unauthorized: Invalid credentials' },
-        { status: 401, headers: { 'x-request-id': requestId } }
-      );
+    const { data: { user } } = await createServerSupabaseClient(req).auth.getUser();
+    if (user) {
+      const { data, error } = await createServerAdminClient().from('orders')
+        .select('id, status').eq('id', orderId).eq('user_id', user.id).maybeSingle();
+      if (error) throw error;
+      if (data) return NextResponse.json({ orders: [data] }, { headers });
     }
 
-    const { data, error } = await query.order('created_at', { ascending: false }).limit(20);
-
-    if (error) {
-      return NextResponse.json(
-        { error: 'Database query failed' },
-        { status: 500, headers: { 'x-request-id': requestId } }
-      );
+    if (!z.uuid().safeParse(secret).success) {
+      return NextResponse.json({ error: 'Order access required' }, { status: 401, headers });
     }
-
-    return NextResponse.json(
-      { orders: (data || []).map(applyOrderOverlay) },
-      { status: 200, headers: { 'x-request-id': requestId } }
-    );
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.error('ORDER_QUERY_EXCEPTION', msg, {}, requestId);
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500, headers: { 'x-request-id': requestId } }
-    );
+    const { data, error } = await createServerAdminClient().from('orders')
+      .select('id, status').eq('id', orderId).eq('order_secret', secret).is('user_id', null).maybeSingle();
+    if (error) throw error;
+    return NextResponse.json({ orders: data ? [data] : [] }, { headers });
+  } catch {
+    return NextResponse.json({ error: 'Order tracking is temporarily unavailable' }, { status: 503, headers });
   }
 }

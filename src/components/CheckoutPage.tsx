@@ -1,5 +1,6 @@
 'use client';
 
+import { getCouponDiscount } from '@/lib/brand';
 import React, { useState, useEffect, useRef } from 'react';
 import { useStore, SavedAddress } from '@/context/StoreContext';
 import { t } from '@/data/translations';
@@ -101,6 +102,8 @@ export default function CheckoutPage() {
   const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
   const [isDetectingGps, setIsDetectingGps] = useState(false);
   const [isSavingAddress, setIsSavingAddress] = useState(false);
+  const orderAttempt = useRef<{ payload: string; key: string } | null>(null);
+  const orderSubmitting = useRef(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
 
   // Recipient / Multi-Recipient State ("Ordering for Someone Else")
@@ -374,6 +377,7 @@ export default function CheckoutPage() {
 
   // Place Order handler with 3km enforcement and Supabase persistence
   const handlePlaceOrder = async () => {
+    if (orderSubmitting.current) return;
     if (!phoneVerified) {
       showToast(lang === 'ta' ? 'தயவுசெய்து உங்கள் மொபைல் எண்ணை சரிபார்க்கவும்' : 'Please verify your phone number');
       return;
@@ -451,8 +455,6 @@ export default function CheckoutPage() {
       }
     }
 
-    setIsSubmittingOrder(true);
-    const idempotencyKey = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `sas-idem-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
     const finalPhone = phone.startsWith('+91') ? phone : `+91-${phone.replace(/\D/g, '').slice(-10)}`;
     const rawPhone = finalPhone.replace(/\D/g, '').slice(-10);
 
@@ -471,74 +473,63 @@ export default function CheckoutPage() {
       };
     });
 
-    let authoritativeOrderId = `#SAS-${1000 + Math.floor(Math.random() * 9000)}`;
-    let finalTotal = getCartTotal();
-    let finalSubtotal = getCartMrpTotal();
-    let finalDiscount = getCartDiscount() + state.couponDiscount;
-    let finalDeliveryFee = getDeliveryFee();
-
+    const payload = {
+      phone: rawPhone,
+      customerName: state.userName || 'Valued Customer',
+      address: orderAddressString,
+      lat: targetLat,
+      lng: targetLng,
+      paymentMethod,
+      deliverySlot: deliverySlot || 'express',
+      appliedCoupon: state.appliedCoupon,
+      items: orderItems,
+      isForSomeoneElse: !!orderIsForSomeoneElse,
+      recipientName: orderRecipientName || undefined,
+      recipientPhone: orderRecipientPhone ? orderRecipientPhone.replace(/\D/g, '').slice(-10) : undefined,
+    };
+    const fingerprint = JSON.stringify(payload);
+    if (orderAttempt.current?.payload !== fingerprint) {
+      orderAttempt.current = { payload: fingerprint, key: crypto.randomUUID() };
+    }
+    orderSubmitting.current = true;
+    setIsSubmittingOrder(true);
+    let data;
     try {
-      const res = await fetch('/api/orders', {
+      const response = await fetch('/api/orders', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          idempotencyKey,
-          phone: rawPhone,
-          customerName: state.userName || 'Valued Customer',
-          address: orderAddressString,
-          lat: targetLat,
-          lng: targetLng,
-          paymentMethod,
-          deliverySlot: deliverySlot || 'express',
-          couponCode: state.appliedCoupon,
-          items: orderItems,
-          isForSomeoneElse: !!orderIsForSomeoneElse,
-          recipientName: orderRecipientName || undefined,
-          recipientPhone: orderRecipientPhone ? orderRecipientPhone.replace(/\D/g, '').slice(-10) : undefined,
-        }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, idempotencyKey: orderAttempt.current.key }),
       });
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.orderId) {
-          authoritativeOrderId = data.orderId;
-          finalTotal = data.total;
-          finalSubtotal = data.subtotal;
-          finalDiscount = data.discount;
-          finalDeliveryFee = data.deliveryFee;
-        }
-      } else {
-        const errJson = await res.json().catch(() => null);
-        if (res.status === 400 && errJson?.error?.includes('3 km')) {
-          showToast(
-            lang === 'ta'
-              ? 'இந்த முகவரிக்கு டெலிவரி செய்ய முடியாது. 3 கி.மீ-க்குள் உள்ள முகவரியைத் தேர்வு செய்யவும்.'
-              : 'Delivery address is outside our 3 km radius.'
-          );
-          setIsSubmittingOrder(false);
-          return;
-        }
-        console.warn('API /api/orders returned error, falling back locally:', errJson);
+      data = await response.json();
+      if (!response.ok || !data?.orderId || !data.orderSecret || data.queuedForSync) {
+        showToast(lang === 'ta'
+          ? 'ஆர்டரை உறுதிப்படுத்த முடியவில்லை. கூடையைச் சரிபார்த்து மீண்டும் முயற்சிக்கவும்.'
+          : data?.error || 'Order could not be confirmed. Please check your cart and retry.');
+        return;
       }
-    } catch (err) {
-      console.warn('Server order API network error, falling back locally:', err);
+    } catch {
+      showToast(lang === 'ta'
+        ? 'ஆர்டரை உறுதிப்படுத்த முடியவில்லை. மீண்டும் முயற்சிக்கவும்.'
+        : 'Order could not be confirmed. Please retry.');
+      return;
     } finally {
+      orderSubmitting.current = false;
       setIsSubmittingOrder(false);
     }
+    orderAttempt.current = null;
 
     const placedOrder = {
-      id: authoritativeOrderId,
+      id: data.orderId,
+      orderSecret: data.orderSecret,
       items: [...state.cart],
-      subtotal: finalSubtotal,
-      discount: finalDiscount,
-      deliveryFee: finalDeliveryFee,
-      total: finalTotal,
+      subtotal: data.subtotal,
+      discount: data.discount,
+      deliveryFee: data.deliveryFee,
+      total: data.total,
       paymentMethod,
       address: orderAddressString,
       phone: finalPhone,
-      status: 0,
+      status: data.status,
       timestamp: Date.now(),
       isForSomeoneElse: !!orderIsForSomeoneElse,
       recipientName: orderRecipientName || undefined,
@@ -546,7 +537,7 @@ export default function CheckoutPage() {
     };
 
     dispatch({ type: 'ADD_ORDER', order: placedOrder });
-    trackPurchase(placedOrder.id, finalTotal);
+    trackPurchase(placedOrder.id, placedOrder.total);
     dispatch({ type: 'CLEAR_CART' });
     dispatch({ type: 'SET_PAGE', page: 'orders' });
     showToast(t('orderPlacedToast', lang));
@@ -1562,10 +1553,10 @@ export default function CheckoutPage() {
                     <span>{t('productDiscount', lang)}</span>
                     <span className="font-black">-₹{getCartDiscount()}</span>
                   </div>
-                  {state.couponDiscount > 0 && (
+                  {getCouponDiscount(state.appliedCoupon, getCartSubtotal()) > 0 && (
                     <div className="flex justify-between items-center text-emerald-700 font-bold">
                       <span>Promo ({state.appliedCoupon}) Discount</span>
-                      <span className="font-black">-₹{state.couponDiscount}</span>
+                      <span className="font-black">-₹{getCouponDiscount(state.appliedCoupon, getCartSubtotal())}</span>
                     </div>
                   )}
                   <div className="flex justify-between items-center">

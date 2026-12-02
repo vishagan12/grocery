@@ -5,7 +5,7 @@ import { products, Product } from '@/data/products';
 import { Lang } from '@/data/translations';
 import { supabase } from '@/lib/supabase';
 import { DEFAULT_SHOP_COORDS, SHOP_MAPS_URL } from '@/lib/geofence';
-import { FREE_DELIVERY_THRESHOLD } from '@/lib/brand';
+import { FREE_DELIVERY_THRESHOLD, STANDARD_DELIVERY_FEE, getCouponDiscount } from '@/lib/brand';
 
 export type CartItem = {
   productId: string;
@@ -15,6 +15,7 @@ export type CartItem = {
 
 export type Order = {
   id: string;
+  orderSecret?: string;
   items: CartItem[];
   subtotal: number;
   discount: number;
@@ -716,13 +717,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const getCartDiscount = useCallback(() => getCartMrpTotal() - getCartSubtotal(), [getCartMrpTotal, getCartSubtotal]);
 
-  const getDeliveryFee = useCallback(() => (state.cart.length === 0 || getCartSubtotal() >= FREE_DELIVERY_THRESHOLD ? 0 : 30), [state.cart.length, getCartSubtotal]);
+  const activeCouponDiscount = getCouponDiscount(state.appliedCoupon, getCartSubtotal());
+  const getDeliveryFee = useCallback(() => {
+    const eligibleSubtotal = getCartSubtotal() - activeCouponDiscount;
+    return state.cart.length === 0 || eligibleSubtotal >= FREE_DELIVERY_THRESHOLD ? 0 : STANDARD_DELIVERY_FEE;
+  }, [state.cart.length, getCartSubtotal, activeCouponDiscount]);
 
   const getCartTotal = useCallback(() => {
     if (state.cart.length === 0) return 0;
     const rawTotal = getCartSubtotal() + getDeliveryFee();
-    return Math.max(0, rawTotal - state.couponDiscount);
-  }, [state.cart.length, getCartSubtotal, getDeliveryFee, state.couponDiscount]);
+    return Math.max(0, rawTotal - activeCouponDiscount);
+  }, [state.cart.length, getCartSubtotal, getDeliveryFee, activeCouponDiscount]);
 
   const getItemQuantity = useCallback(
     (productId: string, variantIndex: number) => {
