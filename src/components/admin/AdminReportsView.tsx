@@ -1,6 +1,9 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import { shopDate, shopHour, type ShopPeriod } from '@/lib/shopDate';
+import { downloadCsv } from '@/lib/csv';
+
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   BarChart3,
   IndianRupee,
@@ -23,50 +26,37 @@ import { Button } from '../ui/Button';
 import { StatusBadge } from '../ui/StatusBadge';
 import { EmptyState } from '../ui/Miscellaneous';
 
-export interface AdminReportsViewProps {
-  orders: any[];
-}
-
-export const AdminReportsView: React.FC<AdminReportsViewProps> = ({ orders = [] }) => {
-  const [dateRange, setDateRange] = useState<'today' | 'yesterday' | '7days' | 'month' | 'all'>('7days');
+export const AdminReportsView: React.FC = () => {
+  const [dateRange, setDateRange] = useState<ShopPeriod>('7days');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'upi' | 'cod'>('all');
+  const [refresh, setRefresh] = useState(0);
+  const [result, setResult] = useState<{ period: ShopPeriod; revision: number; orders: any[]; error?: string }>();
+  const current = result?.period === dateRange && result.revision === refresh ? result : undefined;
 
-  // Filter orders by date range
-  const filteredOrders = useMemo(() => {
-    const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
-
-    const yesterday = new Date(now);
-    yesterday.setDate(yesterday.getDate() - 1);
-    const yesterdayStr = yesterday.toISOString().split('T')[0];
-
-    const sevenDaysAgo = new Date(now);
-    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-
-    const thirtyDaysAgo = new Date(now);
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-
-    return orders.filter((o) => {
-      const orderDate = new Date(o.createdAt || Date.now());
-      const orderDateStr = (o.createdAt || '').split('T')[0];
-
-      if (dateRange === 'today') {
-        if (orderDateStr !== todayStr) return false;
-      } else if (dateRange === 'yesterday') {
-        if (orderDateStr !== yesterdayStr) return false;
-      } else if (dateRange === '7days') {
-        if (orderDate < sevenDaysAgo) return false;
-      } else if (dateRange === 'month') {
-        if (orderDate < thirtyDaysAgo) return false;
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const response = await fetch('/api/admin?report=' + dateRange, {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+        });
+        const data = await response.json();
+        if (!response.ok || !Array.isArray(data.orders)) throw new Error(data.error || 'Report unavailable');
+        if (!controller.signal.aborted) setResult({ period: dateRange, revision: refresh, orders: data.orders });
+      } catch (error) {
+        if (!controller.signal.aborted) setResult({
+          period: dateRange, revision: refresh, orders: [],
+          error: error instanceof Error && error.name === 'Error' ? error.message : 'Report unavailable',
+        });
       }
+    }
+    void load();
+    return () => controller.abort();
+  }, [dateRange, refresh]);
 
-      if (paymentFilter !== 'all' && (o.paymentMethod || 'cod').toLowerCase() !== paymentFilter) {
-        return false;
-      }
-
-      return true;
-    });
-  }, [orders, dateRange, paymentFilter]);
+  const filteredOrders = useMemo(() => (current?.orders ?? []).filter((order) =>
+    paymentFilter === 'all' || order.paymentMethod?.toLowerCase() === paymentFilter
+  ), [current, paymentFilter]);
 
   // Aggregate Key Financial Metrics
   const metrics = useMemo(() => {
@@ -75,18 +65,20 @@ export const AdminReportsView: React.FC<AdminReportsViewProps> = ({ orders = [] 
     const subtotal = validOrders.reduce((acc, o) => acc + Number(o.subtotal || 0), 0);
     const deliveryFees = validOrders.reduce((acc, o) => acc + Number(o.deliveryFee || 0), 0);
     const discounts = validOrders.reduce((acc, o) => acc + Number(o.discount || 0), 0);
-    const settledCount = validOrders.length;
-    const aov = settledCount > 0 ? Math.round(grossSales / settledCount) : 0;
+    const paidOrders = validOrders.filter((order) => order.paymentStatus === 'paid');
+    const settledCount = paidOrders.length;
+    const aov = validOrders.length > 0 ? Math.round(grossSales / validOrders.length) : 0;
 
     // Payment method breakdown
-    const upiOrders = validOrders.filter((o) => (o.paymentMethod || '').toLowerCase() === 'upi');
-    const codOrders = validOrders.filter((o) => (o.paymentMethod || 'cod').toLowerCase() === 'cod');
+    const upiOrders = paidOrders.filter((o) => (o.paymentMethod || '').toLowerCase() === 'upi');
+    const codOrders = paidOrders.filter((o) => (o.paymentMethod || 'cod').toLowerCase() === 'cod');
 
     const upiTotal = upiOrders.reduce((acc, o) => acc + Number(o.total || 0), 0);
     const codTotal = codOrders.reduce((acc, o) => acc + Number(o.total || 0), 0);
 
-    const upiPct = grossSales > 0 ? Math.round((upiTotal / grossSales) * 100) : 0;
-    const codPct = grossSales > 0 ? 100 - upiPct : 0;
+    const settledTotal = upiTotal + codTotal;
+    const upiPct = settledTotal > 0 ? Math.round((upiTotal / settledTotal) * 100) : 0;
+    const codPct = settledTotal > 0 ? 100 - upiPct : 0;
 
     return {
       grossSales,
@@ -119,8 +111,8 @@ export const AdminReportsView: React.FC<AdminReportsViewProps> = ({ orders = [] 
 
     filteredOrders.forEach((o) => {
       if (o.status === 4) return;
-      const d = new Date(o.createdAt || Date.now());
-      const h = d.getHours();
+      const h = shopHour(o.createdAt);
+      if (h < 6 || h >= 22) return;
       let idx = 0;
       if (h >= 6 && h < 8) idx = 0;
       else if (h >= 8 && h < 10) idx = 1;
@@ -144,6 +136,7 @@ export const AdminReportsView: React.FC<AdminReportsViewProps> = ({ orders = [] 
 
   // Export CSV Handler
   const handleExportCsv = () => {
+    if (!current || current.error) return;
     const headers = [
       'Order ID',
       'Date & Time',
@@ -158,42 +151,35 @@ export const AdminReportsView: React.FC<AdminReportsViewProps> = ({ orders = [] 
     ];
 
     const rows = filteredOrders.map((o) => [
-      `"${o.id}"`,
-      `"${new Date(o.createdAt).toLocaleString('en-IN')}"`,
-      `"${(o.customerName || 'Valued Customer').replace(/"/g, '""')}"`,
-      `"${o.phone || ''}"`,
-      `"${(o.paymentMethod || 'COD').toUpperCase()}"`,
-      `"${o.status === 0 ? 'New' : o.status === 1 ? 'Packing' : o.status === 2 ? 'Out for Delivery' : o.status === 3 ? 'Delivered' : 'Cancelled'}"`,
+      o.id,
+      new Date(o.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
+      (o.customerName || 'Valued Customer'),
+      o.phone || '',
+      (o.paymentMethod || 'COD').toUpperCase(),
+      o.status === 0 ? 'New' : o.status === 1 ? 'Packing' : o.status === 2 ? 'Out for Delivery' : o.status === 3 ? 'Delivered' : 'Cancelled',
       o.subtotal || 0,
       o.deliveryFee || 0,
       o.discount || 0,
       o.total || 0,
     ]);
 
-    const csvContent =
-      'data:text/csv;charset=utf-8,' +
-      [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute(
-      'download',
-      `sri_amman_daybook_${dateRange}_${new Date().toISOString().split('T')[0]}.csv`
-    );
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadCsv(`sri_amman_daybook_${dateRange}_${shopDate()}.csv`, [headers, ...rows]);
   };
 
   return (
     <div className="space-y-6">
+      {(!current || current.error) && (
+        <p role="status" className="rounded-lg bg-amber-50 p-3">
+          {current?.error ?? 'Loading the selected report…'}{' '}
+          {current?.error && <button className="underline" onClick={() => setRefresh((n) => n + 1)}>Retry</button>}
+        </p>
+      )}
       {/* Header */}
       <PageHeader
         title="Financial Reports & Store Analytics"
-        subtitle="Review revenue daybooks, track payment settlement channels (UPI vs COD), and export audit logs."
+        subtitle="Review revenue daybooks, track payment settlement channels (UPI vs COD), and export the daybook."
         actions={
-          <Button variant="primary" size="md" onClick={handleExportCsv} className="gap-2">
+          <Button variant="primary" size="md" disabled={!current || Boolean(current.error)} onClick={handleExportCsv} className="gap-2">
             <Download className="w-4 h-4" /> Export Daybook CSV
           </Button>
         }
@@ -271,6 +257,7 @@ export const AdminReportsView: React.FC<AdminReportsViewProps> = ({ orders = [] 
         </div>
       </div>
 
+      {current && !current.error && <>
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
@@ -524,6 +511,7 @@ export const AdminReportsView: React.FC<AdminReportsViewProps> = ({ orders = [] 
           </div>
         )}
       </div>
+      </>}
     </div>
   );
 };

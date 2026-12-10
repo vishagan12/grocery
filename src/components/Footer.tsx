@@ -15,37 +15,40 @@ export default function Footer() {
   const lang = state.lang;
 
   const goTo = (page: string, category?: string) => {
+    if (category) {
+      dispatch({ type: 'SET_SEARCH', query: '' });
+      dispatch({ type: 'SET_CATEGORY', category });
+    }
     dispatch({ type: 'SET_PAGE', page });
-    if (category) dispatch({ type: 'SET_CATEGORY', category });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const linkClass =
-    'inline-flex items-center min-h-[36px] rounded-md hover:text-white hover:underline underline-offset-4 transition-colors text-left';
+    'inline-flex items-center min-h-7 rounded-md hover:text-white hover:underline underline-offset-4 transition-colors text-left';
 
   return (
-    <footer className="bg-brand-deep text-white py-10 md:py-14 pb-36 md:pb-28 border-t border-emerald-950 content-visibility-footer">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6">
-        <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-8 md:gap-10">
+    <footer className="bg-brand-deep text-white py-10 md:py-14 pb-28 md:pb-24 border-t border-emerald-950">
+      <div className="max-w-7xl mx-auto px-4">
+        <div className="grid md:grid-cols-3 gap-8">
           {/* Brand */}
           <div>
             <div className="flex items-center gap-3 mb-3">
               <div
                 aria-hidden="true"
-                className="w-10 h-10 rounded-xl bg-apple flex items-center justify-center text-brand-forest shadow-sm"
+                className="w-10 h-10 rounded-xl bg-brand-primary flex items-center justify-center text-white shadow-sm"
               >
                 <IconCart className="w-5 h-5" />
               </div>
               <p className="text-xl font-extrabold">{t('brandName', lang)}</p>
             </div>
             <p className="text-emerald-50/80 text-sm leading-relaxed max-w-prose">{t('footerTagline', lang)}</p>
-            <p className="text-emerald-50/75 text-sm mt-2">{t('footerAddress', lang)}</p>
+            <p className="text-white text-sm mt-2">{t('footerAddress', lang)}</p>
           </div>
 
           {/* Quick Links */}
           <nav aria-label={t('quickLinks', lang)}>
             <h2 className="font-bold text-base mb-3 text-emerald-300">{t('quickLinks', lang)}</h2>
-            <ul className="space-y-1 text-sm text-emerald-50/85">
+            <ul className="text-sm text-emerald-50/85">
               <li>
                 <button type="button" onClick={() => goTo('home')} className={linkClass}>
                   {t('home', lang)}
@@ -57,7 +60,7 @@ export default function Footer() {
                 </button>
               </li>
               <li>
-                <button type="button" onClick={() => goTo('monthly-list')} className={linkClass}>
+                <button type="button" onClick={() => goTo('order-again')} className={linkClass}>
                   {lang === 'ta' ? 'மீண்டும் ஆர்டர்' : 'Order Again'}
                 </button>
               </li>
@@ -72,7 +75,7 @@ export default function Footer() {
           {/* Contact & Language */}
           <div>
             <h2 className="font-bold text-base mb-3 text-emerald-300">{t('customerCare', lang)}</h2>
-            <ul className="space-y-1 text-sm text-emerald-50/85 mb-4">
+            <ul className="text-sm text-emerald-50/85 mb-4">
               <li>
                 <a href={STORE_PHONE_HREF} className={`${linkClass} gap-2`}>
                   <IconPhone className="w-4 h-4 text-emerald-300 flex-shrink-0" />
@@ -85,7 +88,7 @@ export default function Footer() {
                   <span>{STORE_EMAIL}</span>
                 </a>
               </li>
-              <li className="flex items-center gap-2 min-h-[36px]">
+              <li className="flex items-center gap-2 min-h-7">
                 <IconClock className="w-4 h-4 text-emerald-300 flex-shrink-0" />
                 <span>{t('storeHours', lang)}</span>
               </li>
@@ -106,7 +109,7 @@ export default function Footer() {
 
         <div
           suppressHydrationWarning
-          className="border-t border-white/15 mt-8 pt-6 text-center text-xs md:text-sm text-emerald-50/75"
+          className="border-t border-white/15 mt-8 pt-6 text-center text-xs md:text-sm text-white"
         >
           © {new Date().getFullYear()} {t('brandName', lang)}. {t('allRights', lang)}
         </div>

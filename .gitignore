@@ -17,6 +17,7 @@ Thumbs.db
 
 # Database backups and dumps
 db-backups/
+backups/
 db-backup/
 db backup/
 *.sql
@@ -29,3 +30,24 @@ db backup/
 e2e/.env.e2e
 e2e/screens/
 
+
+supabase/.temp/
+
+# Local handover notes and disposable captures
+/docs/local/
+/screenshots/
+/lh-*.json
+/.lighthouseci/
+/coverage/
+/.nyc_output/
+/playwright-report/
+/test-results/
+/.cache/
+/public/temp-raw/
+
+# Local TLS credentials and database archives
+*.pem
+*.key
+*.p12
+*.pfx
+*.pgdump

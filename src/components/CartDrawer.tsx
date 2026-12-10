@@ -1,5 +1,7 @@
 'use client';
 
+import { resolveVariant } from '@/lib/cartVariant';
+
 import React, { useState } from 'react';
 import { useStore } from '@/context/StoreContext';
 import { t } from '@/data/translations';
@@ -157,14 +159,18 @@ export default function CartDrawer() {
               {/* Itemized List - Clean, premium and neat card styling */}
               <div className="space-y-3">
                 {state.cart.map((item) => {
-                  const product = products.find((p) => p.id === item.productId);
-                  if (!product) return null;
-                  const variant = product.variants[item.variantIndex];
-                  if (!variant) return null;
+                  const product = state.catalog.find((p) => p.id === item.productId);
+                  const variant = product && resolveVariant(product.variants, item);
+                  if (!product?.inStock || !variant) return (
+                    <div key={JSON.stringify(item)} className="flex justify-between gap-2 p-3">
+                      <span>{product?.nameEn || item.productId} · {item.variantLabel ?? 'Pack'} unavailable</span>
+                      <button className="underline" onClick={() => dispatch({ type: 'REMOVE_FROM_CART', ...item })}>Remove</button>
+                    </div>
+                  );
 
                   return (
                     <div
-                      key={`${item.productId}-${item.variantIndex}`}
+                      key={`${item.productId}-${item.variantId ?? item.variantLabel ?? item.variantIndex}`}
                       className="flex items-center gap-3 bg-white border border-slate-200/90 rounded-2xl p-3 shadow-2xs hover:shadow-xs transition-all"
                     >
                       <div className="w-14 h-14 rounded-xl overflow-hidden bg-slate-50 border border-slate-100 shrink-0 relative flex items-center justify-center">
@@ -211,8 +217,7 @@ export default function CartDrawer() {
                           onClick={() =>
                             dispatch({
                               type: 'UPDATE_QUANTITY',
-                              productId: item.productId,
-                              variantIndex: item.variantIndex,
+                              ...item,
                               quantity: item.quantity - 1,
                             })
                           }
@@ -229,8 +234,7 @@ export default function CartDrawer() {
                           onClick={() =>
                             dispatch({
                               type: 'UPDATE_QUANTITY',
-                              productId: item.productId,
-                              variantIndex: item.variantIndex,
+                              ...item,
                               quantity: item.quantity + 1,
                             })
                           }
@@ -256,7 +260,7 @@ export default function CartDrawer() {
                 </div>
                 <div className="flex items-center gap-3 overflow-x-auto no-scrollbar py-1 px-1 edge-scroll">
                   {impulseEssentials.map((imp) => {
-                    const prod = products.find((p) => p.id === imp.productId);
+                    const prod = state.catalog.find((p) => p.id === imp.productId);
                     if (!prod) return null;
                     const variant = prod.variants[imp.variantIndex];
                     if (!variant) return null;

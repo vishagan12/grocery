@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { calculateDistanceKm, isWithinDeliveryRadius, DEFAULT_SHOP_COORDS } from '@/lib/geofence';
+import { calculateDistanceKm, isWithinDeliveryRadius, DEFAULT_SHOP_COORDS, validCoordinates } from '@/lib/geofence';
 import { fetchWithTimeout, validateSafeExternalUrl } from '@/lib/resilience';
 
 export interface PlaceSuggestion {
@@ -237,17 +237,16 @@ export async function GET(req: NextRequest) {
   const latParam = searchParams.get('lat');
   const lngParam = searchParams.get('lng');
 
-  const shopLat = parseFloat(searchParams.get('shopLat') || '') || DEFAULT_SHOP_COORDS.lat;
-  const shopLng = parseFloat(searchParams.get('shopLng') || '') || DEFAULT_SHOP_COORDS.lng;
+  const { lat: shopLat, lng: shopLng } = DEFAULT_SHOP_COORDS;
 
   const googleApiKey = process.env.GOOGLE_MAPS_API_KEY || process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
 
   // 1. REVERSE GEOCODING (GPS DETECTION)
-  if (latParam && lngParam) {
-    const userLat = parseFloat(latParam);
-    const userLng = parseFloat(lngParam);
+  if (latParam !== null || lngParam !== null) {
+    const userLat = Number(latParam?.trim() || NaN);
+    const userLng = Number(lngParam?.trim() || NaN);
 
-    if (isNaN(userLat) || isNaN(userLng)) {
+    if (!validCoordinates(userLat, userLng)) {
       return NextResponse.json({ error: 'Invalid coordinates' }, { status: 400 });
     }
 

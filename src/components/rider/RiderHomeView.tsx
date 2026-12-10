@@ -1,5 +1,6 @@
 'use client';
 
+import { orderBagCode } from '@/lib/order-utils';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Bike,
@@ -227,7 +228,7 @@ export const RiderHomeView: React.FC<RiderHomeViewProps> = ({
               </span>
             </div>
             <span className="px-2 py-0.5 rounded font-mono text-[11px] font-black bg-[#76CA3E] text-[#143B0D]">
-              BAG #{activeOrder.id.replace(/\D/g, '').slice(-4) || activeOrder.id.slice(-4)}
+              BAG #{orderBagCode(activeOrder.id)}
             </span>
           </div>
 
@@ -281,21 +282,19 @@ export const RiderHomeView: React.FC<RiderHomeViewProps> = ({
                     ? lang === 'ta'
                       ? 'ரொக்கம் வசூலிக்கவும்'
                       : 'Collect Cash on Delivery'
-                    : lang === 'ta'
-                    ? 'முன்பணம் செலுத்தப்பட்டது'
-                    : 'Prepaid via UPI'}
+                    : activeOrder.paymentStatus === 'paid'
+                    ? lang === 'ta' ? 'பணம் செலுத்தப்பட்டது' : 'Payment recorded'
+                    : lang === 'ta' ? 'கட்டணம் நிலுவையில் உள்ளது' : 'Payment pending'}
                 </span>
               </div>
               <span
                 className={`font-mono font-black text-sm px-2.5 py-0.5 rounded-lg ${
-                  activeOrder.paymentMethod === 'cod' && activeOrder.paymentStatus !== 'paid'
-                    ? 'bg-[#FFDCC3] text-[#2F1500]'
-                    : 'bg-[#97F5CC] text-[#002115]'
+                  activeOrder.paymentStatus === 'paid'
+                    ? 'bg-[#97F5CC] text-[#002115]'
+                    : 'bg-[#FFDCC3] text-[#2F1500]'
                 }`}
               >
-                {activeOrder.paymentMethod === 'cod' && activeOrder.paymentStatus !== 'paid'
-                  ? `₹${activeOrder.total}`
-                  : 'PAID'}
+                {activeOrder.paymentStatus === 'paid' ? 'PAID' : `₹${activeOrder.total}`}
               </span>
             </div>
 
@@ -419,7 +418,7 @@ export const RiderHomeView: React.FC<RiderHomeViewProps> = ({
         ) : (
           <div className="space-y-2.5">
             {readyOrders.map((ro) => {
-              const bagNum = ro.id.replace(/\D/g, '').slice(-4) || ro.id.slice(-4);
+              const bagNum = orderBagCode(ro.id);
               const isCOD = ro.paymentMethod === 'cod' && ro.paymentStatus !== 'paid';
 
               return (
@@ -440,10 +439,10 @@ export const RiderHomeView: React.FC<RiderHomeViewProps> = ({
 
                     <span
                       className={`font-mono text-xs font-black px-2 py-0.5 rounded-md ${
-                        isCOD ? 'bg-[#FFDCC3] text-[#2F1500]' : 'bg-[#97F5CC] text-[#002115]'
+                        ro.paymentStatus === 'paid' ? 'bg-[#97F5CC] text-[#002115]' : 'bg-[#FFDCC3] text-[#2F1500]'
                       }`}
                     >
-                      {isCOD ? `Collect ₹${ro.total}` : 'UPI PAID'}
+                      {isCOD ? `Collect ₹${ro.total}` : ro.paymentStatus === 'paid' ? 'Paid' : 'Payment pending'}
                     </span>
                   </div>
 

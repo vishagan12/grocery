@@ -1,12 +1,14 @@
 'use client';
 
+import { variantSelection } from '@/lib/cartVariant';
+
 import dynamic from 'next/dynamic';
 
 import React, { useState, useRef, useEffect } from 'react';
 import { useStore } from '@/context/StoreContext';
 import { t } from '@/data/translations';
-import { categories, Product } from '@/data/products';
-import { searchCatalogFast } from '@/lib/searchProducts';
+import { categories } from '@/data/products';
+import { useCatalogSearch } from '@/hooks/useCatalogSearch';
 import { useDialog } from '@/hooks/useDialog';
 import {
   Search,
@@ -39,22 +41,27 @@ export default function Header() {
   const [isScrolled, setIsScrolled] = useState(false);
   const searchRef = useRef<HTMLDivElement>(null);
 
-  const [suggestions, setSuggestions] = useState<Product[]>([]);
-  const [isSearching, setIsSearching] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(-1);
   const queryTrimmed = state.searchQuery.trim().slice(0, 60);
-  const searchSeqRef = useRef(0);
+  const search = useCatalogSearch(queryTrimmed, searchFocused);
+  const suggestions = search.products?.slice(0, 8) ?? [];
+  const isSearching = search.pending;
+  const [selection, setSelection] = useState({ query: '', index: -1 });
+  const activeIndex = searchFocused && selection.query === queryTrimmed ? selection.index : -1;
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
 
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem('sas_recent_searches');
-      if (stored) {
-        setRecentSearches(JSON.parse(stored).slice(0, 5));
+    const timer = window.setTimeout(() => {
+      try {
+        const stored = localStorage.getItem('sas_recent_searches');
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed)) setRecentSearches(parsed.filter((term): term is string => typeof term === 'string').slice(0, 5));
+        }
+      } catch {
+        // safe fallback in private/incognito mode
       }
-    } catch {
-      // safe fallback in private/incognito mode
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   const saveRecentSearch = (term: string) => {
@@ -76,38 +83,7 @@ export default function Header() {
     } catch {}
   };
 
-  useEffect(() => {
-    setActiveIndex(-1);
-    if (queryTrimmed.length < 2) {
-      setSuggestions([]);
-      setIsSearching(false);
-      return;
-    }
-
-    setIsSearching(true);
-    const abortController = new AbortController();
-    const currentSeq = ++searchSeqRef.current;
-
-    const timer = setTimeout(async () => {
-      try {
-        const results = await searchCatalogFast(queryTrimmed, 8, abortController.signal);
-        if (!abortController.signal.aborted && currentSeq === searchSeqRef.current) {
-          setSuggestions(results);
-          setIsSearching(false);
-        }
-      } catch {
-        if (!abortController.signal.aborted && currentSeq === searchSeqRef.current) {
-          setSuggestions([]);
-          setIsSearching(false);
-        }
-      }
-    }, 200);
-
-    return () => {
-      abortController.abort();
-      clearTimeout(timer);
-    };
-  }, [queryTrimmed]);
+  const popupOpen = searchFocused && (queryTrimmed.length >= 2 || recentSearches.length > 0);
 
   useEffect(() => {
     function handleScroll() {
@@ -233,7 +209,7 @@ export default function Header() {
 
       {/* Sticky search & categories header */}
       <header
-        className={`sticky top-0 z-50 text-brand-forest transition-colors duration-300 ${
+        className={`sticky top-0 z-50 text-brand-forest transition-[background-color,border-color,box-shadow] duration-300 ${
           isScrolled
             ? 'bg-apple/95 backdrop-blur-xl shadow-xl border-b border-brand-forest/15'
             : 'bg-apple shadow-md border-b border-brand-forest/10'
@@ -260,33 +236,42 @@ export default function Header() {
                 }`}
               >
                 {/* Green Magnifying Glass Icon */}
-                <Search aria-hidden="true" className="w-4 h-4 sm:w-5 sm:h-5 text-brand-highlight shrink-0 mr-2 sm:mr-2.5" />
+                <Search aria-hidden="true" className="w-4 h-4 sm:w-5 sm:h-5 text-apple shrink-0 mr-2 sm:mr-2.5" />
 
                 <input
                   type="search"
                   role="combobox"
                   aria-autocomplete="list"
-                  aria-expanded={searchFocused && (suggestions.length > 0 || isSearching || queryTrimmed.length >= 2)}
-                  aria-controls="search-suggestions-dropdown"
-                  aria-activedescendant={activeIndex >= 0 && suggestions[activeIndex] ? `search-item-${suggestions[activeIndex].id}` : undefined}
+                  aria-expanded={popupOpen && suggestions.length > 0}
+                  aria-haspopup="grid"
+                  aria-controls={popupOpen && suggestions.length > 0 ? "search-results-grid" : undefined}
+                  aria-activedescendant={popupOpen && activeIndex >= 0 && suggestions[activeIndex] ? `search-item-${suggestions[activeIndex].id}` : undefined}
                   aria-label={lang === 'ta' ? 'பொருட்களைத் தேடுங்கள்' : 'Search products'}
                   autoComplete="off"
                   enterKeyHint="search"
                   maxLength={60}
-                  placeholder={lang === 'ta' ? 'தேடுங்கள் (எ.கா: அரிசி, ponni, tomato)' : 'Search (e.g. Ponni rice, தக்காளி, dal)'}
+                  placeholder={lang === 'ta' ? 'தேடுங்கள்' : 'Search'}
                   value={state.searchQuery}
-                  onChange={(e) => dispatch({ type: 'SET_SEARCH', query: e.target.value })}
+                  onChange={(e) => {
+                    setSelection({ query: '', index: -1 });
+                    setSearchFocused(true);
+                    dispatch({ type: 'SET_SEARCH', query: e.target.value });
+                  }}
                   onFocus={() => setSearchFocused(true)}
+                  onClick={() => setSearchFocused(true)}
+                  onBlur={(event) => { if (!searchRef.current?.contains(event.relatedTarget)) setSearchFocused(false); }}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
                     if (e.key === 'ArrowDown') {
                       e.preventDefault();
+                      setSearchFocused(true);
                       if (suggestions.length > 0) {
-                        setActiveIndex((prev) => (prev < suggestions.length - 1 ? prev + 1 : 0));
+                        setSelection({ query: queryTrimmed, index: (activeIndex + 1) % suggestions.length });
                       }
                     } else if (e.key === 'ArrowUp') {
                       e.preventDefault();
                       if (suggestions.length > 0) {
-                        setActiveIndex((prev) => (prev > 0 ? prev - 1 : suggestions.length - 1));
+                        setSelection({ query: queryTrimmed, index: activeIndex > 0 ? activeIndex - 1 : suggestions.length - 1 });
                       }
                     } else if (e.key === 'Enter') {
                       if (activeIndex >= 0 && suggestions[activeIndex]) {
@@ -295,15 +280,15 @@ export default function Header() {
                         dispatch({ type: 'SET_PRODUCT_DETAIL', id: p.id });
                         dispatch({ type: 'SET_PAGE', page: 'product-detail' });
                         setSearchFocused(false);
-                        dispatch({ type: 'SET_SEARCH', query: '' });
                       } else {
                         if (queryTrimmed) saveRecentSearch(queryTrimmed);
                         setSearchFocused(false);
                         dispatch({ type: 'SET_PAGE', page: 'products' });
                       }
-                    } else if (e.key === 'Escape') {
+                    } else if (e.key === 'Escape' && popupOpen) {
+                      e.preventDefault();
                       setSearchFocused(false);
-                      (e.target as HTMLInputElement).blur();
+                      setSelection({ query: '', index: -1 });
                     }
                   }}
                   className="flex-1 bg-transparent text-xs sm:text-base outline-none focus-visible:outline-none text-slate-900 placeholder-slate-500 font-medium min-w-0 [&::-webkit-search-cancel-button]:hidden"
@@ -324,14 +309,11 @@ export default function Header() {
                 <div className="h-5 sm:h-6 w-px bg-slate-200 mx-1 sm:mx-1.5 shrink-0" />
                 <button
                   type="button"
-                  onClick={() => dispatch({ type: 'SET_PAGE', page: 'monthly-list' })}
+                  onClick={() => dispatch({ type: 'SET_PAGE', page: 'order-again' })}
                   className="tap-target flex items-center gap-1 sm:gap-1.5 bg-brand-mint hover:bg-[#E2F3D9] text-brand-forest px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-xl text-[10px] sm:text-xs font-black transition-all shrink-0 border border-apple/30"
                 >
                   <RotateCcw aria-hidden="true" className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-brand-highlight shrink-0" />
-                  <span className="whitespace-nowrap hidden xs:inline">
-                    {lang === 'ta' ? 'மீண்டும் ஆர்டர்' : 'Order Again'}
-                  </span>
-                  <span className="whitespace-nowrap xs:hidden">
+                  <span className="whitespace-nowrap">
                     {lang === 'ta' ? 'மீண்டும்' : 'Reorder'}
                   </span>
                 </button>
@@ -367,14 +349,14 @@ export default function Header() {
             </div>
 
             {/* Search Autocomplete Dropdown */}
-            {searchFocused && (isSearching || suggestions.length > 0 || queryTrimmed.length >= 2 || recentSearches.length > 0) && (
+            {popupOpen && (
               <div
                 id="search-suggestions-dropdown"
                 className="absolute top-full left-0 right-0 mt-2 bg-white rounded-2xl shadow-2xl border border-slate-100 z-50 overflow-hidden animate-fade-in text-slate-900"
               >
                 {/* 1. Loading Skeleton */}
                 {isSearching && (
-                  <div className="p-3 space-y-2">
+                  <div className="p-3 space-y-2" role="status" aria-label={lang === 'ta' ? 'தேடுகிறது' : 'Searching products'}>
                     {[1, 2, 3].map((n) => (
                       <div key={n} className="flex items-center gap-3 p-2 animate-pulse">
                         <div className="w-10 h-10 rounded-xl bg-slate-200 shrink-0" />
@@ -389,14 +371,14 @@ export default function Header() {
 
                 {/* 2. Empty State */}
                 {!isSearching && queryTrimmed.length >= 2 && suggestions.length === 0 && (
-                  <div className="p-6 text-center text-slate-600">
+                  <div className="p-6 text-center text-slate-600" role="status">
                     <p className="text-sm font-bold text-slate-800">
-                      {lang === 'ta' ? 'பொருட்கள் எதுவும் கிடைக்கவில்லை' : 'No products found'}
+                      {search.failed ? (lang === 'ta' ? 'தேடல் தற்காலிகமாக கிடைக்கவில்லை' : 'Search temporarily unavailable') : (lang === 'ta' ? 'பொருட்கள் எதுவும் கிடைக்கவில்லை' : 'No products found')}
                     </p>
                     <p className="text-xs text-slate-600 mt-1">
-                      {lang === 'ta'
+                      {!search.failed && (lang === 'ta'
                         ? `"${queryTrimmed}" என்பதற்கு பொருந்தும் பொருட்கள் இல்லை.`
-                        : `No matches found for "${queryTrimmed}". Try checking spelling.`}
+                        : `No matches found for "${queryTrimmed}". Try checking spelling.`)}
                     </p>
                   </div>
                 )}
@@ -439,7 +421,8 @@ export default function Header() {
                 {/* 3. Suggestions List */}
                 {!isSearching && suggestions.length > 0 && (
                   <ul
-                    role="listbox"
+                    id="search-results-grid"
+                    role="grid"
                     aria-label={lang === 'ta' ? 'தேடல் பரிந்துரைகள்' : 'Search suggestions'}
                     className="max-h-[340px] overflow-y-auto"
                   >
@@ -453,21 +436,21 @@ export default function Header() {
                         <li
                           key={p.id}
                           id={`search-item-${p.id}`}
-                          role="option"
+                          role="row"
                           aria-selected={isSelected}
                           className={`flex items-center gap-3 px-4 py-3 transition-colors border-b border-slate-100 last:border-0 ${
                             isSelected ? 'bg-brand-cream/80 ring-1 ring-inset ring-apple/50' : 'hover:bg-brand-cream'
                           }`}
                         >
+                          <div role="gridcell" className="flex-1 min-w-0">
                           <button
                             type="button"
-                            className="flex flex-1 min-w-0 items-center gap-3 text-left rounded-lg"
+                            className="flex w-full flex-1 min-w-0 items-center gap-3 text-left rounded-lg"
                             onClick={() => {
                               if (queryTrimmed) saveRecentSearch(queryTrimmed);
                               dispatch({ type: 'SET_PRODUCT_DETAIL', id: p.id });
                               dispatch({ type: 'SET_PAGE', page: 'product-detail' });
                               setSearchFocused(false);
-                              dispatch({ type: 'SET_SEARCH', query: '' });
                             }}
                           >
                             <span className="w-10 h-10 rounded-xl overflow-hidden bg-slate-50 border border-slate-200 shrink-0 flex items-center justify-center p-1">
@@ -490,18 +473,22 @@ export default function Header() {
                               </span>
                             </span>
                           </button>
+                          </div>
+                          <div role="gridcell">
                           <button
                             type="button"
+                            disabled={!p.inStock || state.catalogStatus !== 'available'}
                             onClick={() => {
-                              dispatch({ type: 'ADD_TO_CART', productId: p.id, variantIndex: 0 });
+                              dispatch({ type: 'ADD_TO_CART', productId: p.id, ...variantSelection(0, p.variants[0]) });
                               showToast(t('addedToCart', lang));
                             }}
                             aria-label={lang === 'ta' ? `${name} கூடையில் சேர்` : `Add ${name} to cart`}
-                            className="min-h-[36px] bg-apple hover:bg-apple-hover text-brand-forest px-3 py-1.5 rounded-xl text-xs font-black transition-all whitespace-nowrap shadow-xs flex items-center gap-1 active:scale-95"
+                            className="min-h-[44px] bg-apple hover:bg-apple-hover text-brand-forest px-3 py-1.5 rounded-xl text-xs font-black transition-all whitespace-nowrap shadow-xs flex items-center gap-1 active:scale-95"
                           >
                             <Plus aria-hidden="true" className="w-3.5 h-3.5" />
                             <span>{lang === 'ta' ? 'சேர்' : 'ADD'}</span>
                           </button>
+                          </div>
                         </li>
                       );
                     })}
@@ -529,7 +516,8 @@ export default function Header() {
                   type="button"
                   onClick={() => {
                     if (tab.id === 'all') {
-                      dispatch({ type: 'SET_PAGE', page: 'home' });
+                      dispatch({ type: 'SET_SEARCH', query: '' });
+                      dispatch({ type: 'SET_PAGE', page: 'products' });
                       dispatch({ type: 'SET_CATEGORY', category: 'all' });
                     } else {
                       dispatch({ type: 'SET_CATEGORY', category: tab.id });

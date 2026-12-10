@@ -44,9 +44,9 @@ export function WhyChooseUs() {
           <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-brand-forest bg-white px-3 py-1 rounded-full border border-emerald-200 shadow-2xs mb-2 inline-block whitespace-nowrap">
             {lang === 'ta' ? 'ஸ்ரீ அம்மன் உறுதிமொழி' : 'The Sri Amman Promise'}
           </span>
-          <h3 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight leading-tight">
+          <h2 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight leading-tight">
             {t('whyTitle', lang)}
-          </h3>
+          </h2>
           <p className="text-xs sm:text-sm text-slate-500 font-medium mt-1 leading-normal">
             {t('whySubtitle', lang)}
           </p>
@@ -64,9 +64,9 @@ export function WhyChooseUs() {
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between gap-1 mb-1">
-                  <h4 className="font-extrabold text-sm sm:text-base text-slate-900 leading-snug break-words">
+                  <h3 className="font-extrabold text-sm sm:text-base text-slate-900 leading-snug break-words">
                     {f.title}
-                  </h4>
+                  </h3>
                   <span className="text-[10px] sm:text-[11px] font-bold text-brand-forest bg-brand-mint px-2 py-0.5 rounded-md border border-apple/20 shrink-0">
                     {f.tag}
                   </span>
@@ -121,9 +121,9 @@ export function CustomerReviews() {
               <IconZap className="w-3.5 h-3.5 text-brand-forest shrink-0" />
               <span>{lang === 'ta' ? 'குடும்ப மெகா சேமிப்பு' : 'Family Bundle Deal'}</span>
             </span>
-            <h3 className={`font-black tracking-tight mb-1.5 text-white ${lang === 'ta' ? 'text-sm sm:text-2xl leading-normal' : 'text-base sm:text-2xl leading-tight'}`}>
+            <h2 className={`font-black tracking-tight mb-1.5 text-white ${lang === 'ta' ? 'text-sm sm:text-2xl leading-normal' : 'text-base sm:text-2xl leading-tight'}`}>
               {lang === 'ta' ? '1-கிளிக் குடும்ப மாத மளிகை தொகுப்பு' : '1-Click Kudumba Monthly Grocery Bundle'}
-            </h3>
+            </h2>
             <p className={`text-emerald-100/90 font-medium ${lang === 'ta' ? 'text-[11px] sm:text-sm leading-relaxed' : 'text-xs sm:text-sm leading-normal'}`}>
               {lang === 'ta'
                 ? 'அரிசி, பருப்பு, எண்ணெய் & சமையல் சாமான்கள் அனைத்தும் ஒரே கூடை தொகுப்பாக வாங்குங்கள்.'
@@ -142,9 +142,9 @@ export function CustomerReviews() {
 
         {/* Reviews Section Header */}
         <div className="text-center max-w-xl mx-auto mb-5 sm:mb-6">
-          <h3 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight">
+          <h2 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight">
             {t('reviewsTitle', lang)}
-          </h3>
+          </h2>
           <p className="text-xs text-slate-500 font-medium mt-0.5 leading-normal">
             {t('reviewsSubtitle', lang)}
           </p>
@@ -158,8 +158,9 @@ export function CustomerReviews() {
             >
               <div>
                 <div className="flex items-center gap-1 text-amber-400 mb-2">
+                  <span className="sr-only">{lang === 'ta' ? `5 இல் ${rev.rating} நட்சத்திரங்கள்` : `${rev.rating} out of 5 stars`}</span>
                   {[...Array(rev.rating)].map((_, idx) => (
-                    <svg key={idx} className="w-3.5 h-3.5 fill-current" viewBox="0 0 20 20">
+                    <svg key={idx} aria-hidden="true" className="w-3.5 h-3.5 fill-current" viewBox="0 0 20 20">
                       <path d="M10 15l-5.878 3.09 1.123-6.545L.489 6.91l6.572-.955L10 0l2.939 5.955 6.572.955-4.756 4.635 1.123 6.545z" />
                     </svg>
                   ))}
@@ -171,7 +172,7 @@ export function CustomerReviews() {
 
               <div className="pt-2.5 border-t border-slate-200/60 flex items-center justify-between gap-1 flex-wrap">
                 <div className="min-w-0">
-                  <h4 className="font-extrabold text-xs text-slate-900">{rev.name}</h4>
+                  <h3 className="font-extrabold text-xs text-slate-900">{rev.name}</h3>
                   <p className="text-[10px] sm:text-[11px] text-slate-400 font-medium">{rev.location}</p>
                 </div>
                 <span className="text-[10px] text-slate-400 font-medium whitespace-nowrap shrink-0">

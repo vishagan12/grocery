@@ -1,8 +1,22 @@
+import { readRequestJson } from '@/lib/requestBody';
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { z } from 'zod';
+
+const OrderReceiptSchema = z.object({
+  order_id: z.string(),
+  order_secret: z.string(),
+  items: z.array(z.object({
+    productId: z.string(), variantLabel: z.string(), unitPrice: z.coerce.number(), quantity: z.number(),
+  })).optional(),
+  subtotal: z.coerce.number(),
+  discount: z.coerce.number(),
+  delivery_fee: z.coerce.number(),
+  total: z.coerce.number(),
+  status: z.number().nullable().transform((value) => value ?? 0),
+});
 import { createServerAdminClient, createServerSupabaseClient } from '@/lib/serverAuth';
-import { calculateDistanceKm, DEFAULT_SHOP_COORDS } from '@/lib/geofence';
+import { calculateDistanceKm, DEFAULT_SHOP_COORDS, isWithinDeliveryRadius } from '@/lib/geofence';
 import { sanitizeInput } from '@/lib/resilience';
 import { logger } from '@/lib/logger';
 import {
@@ -15,10 +29,12 @@ import {
 const OrderItemSchema = z.object({
   productId: z.string().min(1, 'Product ID is required'),
   variantLabel: z.string().min(1).max(150),
+  variantId: z.uuid().optional(),
   quantity: z.number().int().min(1, 'Quantity must be at least 1').max(20, 'Quantity cannot exceed 20'),
 });
 
 const PlaceOrderSchema = z.object({
+  expectedUserId: z.uuid().optional(),
   idempotencyKey: z.string().min(10, 'Idempotency key too short').max(100, 'Idempotency key too long'),
   customerName: z.string().max(100).optional(),
   phone: z.string().min(10, 'Phone number must be at least 10 digits'),
@@ -50,17 +66,15 @@ export async function POST(req: NextRequest) {
 
   // Rate Limiting: 5 per minute per user/IP
   const ip = getClientIp(req);
-  const authHeader = req.headers.get('authorization') || req.cookies.get('sb-access-token')?.value;
-  const userIdentifier = authHeader || ip;
-
-  const rlOrder = await checkRateLimit(RATE_LIMITS.PLACE_ORDER, userIdentifier);
+  const rlOrder = await checkRateLimit(RATE_LIMITS.PLACE_ORDER, ip);
   if (!rlOrder.success) {
-    return createRateLimitResponse(rlOrder.retryAfterSeconds, 'Too many order requests. Please wait before retrying.');
+    return createRateLimitResponse(rlOrder, 'Too many order requests. Please wait before retrying.');
   }
 
   let body: PlaceOrderRequestBody;
   try {
-    const rawBody = await req.json();
+    const rawBody = await readRequestJson(req);
+    if (rawBody instanceof NextResponse) return rawBody;
     const parsed = PlaceOrderSchema.safeParse(rawBody);
     if (!parsed.success) {
       const issueMsg = parsed.error.issues[0]?.message || 'Invalid order payload format';
@@ -78,6 +92,7 @@ export async function POST(req: NextRequest) {
   }
 
   const {
+    expectedUserId,
     idempotencyKey,
     customerName,
     phone: rawPhone,
@@ -161,7 +176,7 @@ export async function POST(req: NextRequest) {
   const shopLng = DEFAULT_SHOP_COORDS.lng;
   const serverDistanceKm = calculateDistanceKm(shopLat, shopLng, lat, lng);
 
-  if (serverDistanceKm > 3.0) {
+  if (!isWithinDeliveryRadius(serverDistanceKm)) {
     logger.security('ORDER_REJECTED_OUT_OF_GEOFENCE', 'Delivery distance exceeded 3.0 km limit', {
       serverDistanceKm,
       lat,
@@ -185,10 +200,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Could not verify your session. Please try again.' }, { status: 503 });
     }
 
-    const { data: order, error } = await createServerAdminClient().rpc('place_order_atomic', {
+    if (expectedUserId && user?.id !== expectedUserId) {
+      return NextResponse.json({ error: 'Your account changed. Sign in again before ordering.' }, { status: 401 });
+    }
+
+    const { data, error } = await createServerAdminClient().rpc('place_order_atomic', {
       p_idempotency_key: idempotencyKey,
-      p_user_id: user?.id ?? null,
-      p_customer_name: customerName ? sanitizeInput(customerName, 100) : null,
+      p_user_id: user?.id,
+      p_customer_name: customerName ? sanitizeInput(customerName, 100) : '',
       p_phone: formattedPhone,
       p_address: sanitizedAddress,
       p_lat: lat,
@@ -196,31 +215,38 @@ export async function POST(req: NextRequest) {
       p_distance_km: serverDistanceKm,
       p_payment_method: paymentMethod,
       p_delivery_slot: deliverySlot,
-      p_coupon_code: appliedCoupon || null,
-      p_items: items.map(({ productId, variantLabel, quantity }) => ({
+      p_coupon_code: appliedCoupon || '',
+      p_items: items.map(({ productId, variantLabel, variantId, quantity }) => ({
         product_id: productId,
         variant_label: variantLabel,
+        variant_id: variantId,
         quantity,
       })),
       p_is_for_someone_else: isForSomeoneElse,
-      p_recipient_name: sanitizedRecipientName,
-      p_recipient_phone: formattedRecipientPhone,
-    });
+      p_recipient_name: sanitizedRecipientName ?? undefined,
+      p_recipient_phone: formattedRecipientPhone ?? undefined,
+    }).abortSignal(AbortSignal.timeout(8000));
 
-    if (error || !order?.order_id) {
+    const receipt = OrderReceiptSchema.safeParse(data);
+    if (error || !receipt.success) {
       logger.error('ORDER_PLACEMENT_FAILED', 'Atomic order placement failed', { code: error?.code }, requestId);
       if (error?.code === '55000' || error?.code === 'P0002') {
-        return NextResponse.json({ error: 'Stock or store availability changed. Please check your cart.' }, { status: 409 });
+        return NextResponse.json({ error: 'Stock or store availability changed. Please check your cart.', code: 'CART_UNAVAILABLE' }, { status: 409 });
       }
       if (error?.code === '22023') {
-        return NextResponse.json({ error: 'Check your cart and delivery details.' }, { status: 400 });
+        return NextResponse.json({ error: 'Check your cart and delivery details.', code: 'ORDER_VALIDATION' }, { status: 400 });
+      }
+      if (error?.code === '23505') {
+        return NextResponse.json({ error: 'This checkout attempt was already used. Check your orders before submitting again.' }, { status: 409 });
       }
       return NextResponse.json({ error: 'Order could not be confirmed. Please retry.' }, { status: 503 });
     }
 
+    const order = receipt.data;
     return NextResponse.json({
       orderId: order.order_id,
       orderSecret: order.order_secret,
+      items: order.items,
       subtotal: Number(order.subtotal),
       discount: Number(order.discount),
       deliveryFee: Number(order.delivery_fee),
@@ -237,6 +263,20 @@ export async function GET(req: NextRequest) {
   const orderId = req.nextUrl.searchParams.get('orderId');
   const secret = req.headers.get('x-order-secret');
   const headers = { 'Cache-Control': 'private, no-store' };
+  const attempt = req.nextUrl.searchParams.get('attempt');
+  if (attempt !== null) {
+    if (!z.uuid().safeParse(attempt).success) return NextResponse.json({ error: 'Invalid attempt' }, { status: 400, headers });
+    try {
+      const { data: { user } } = await createServerSupabaseClient(req).auth.getUser();
+      if (!user) return NextResponse.json({ error: 'Sign in required' }, { status: 401, headers });
+      const { data, error } = await createServerAdminClient().from('orders')
+        .select('id').eq('idempotency_key', attempt).eq('user_id', user.id).maybeSingle();
+      if (error) throw error;
+      return NextResponse.json({ orderId: data?.id ?? null }, { headers });
+    } catch {
+      return NextResponse.json({ error: 'Order confirmation unavailable' }, { status: 503, headers });
+    }
+  }
   if (!orderId || orderId.length > 100) {
     return NextResponse.json({ error: 'Order ID required' }, { status: 401, headers });
   }
@@ -250,11 +290,12 @@ export async function GET(req: NextRequest) {
       if (data) return NextResponse.json({ orders: [data] }, { headers });
     }
 
-    if (!z.uuid().safeParse(secret).success) {
+    const receiptSecret = z.uuid().safeParse(secret);
+    if (!receiptSecret.success) {
       return NextResponse.json({ error: 'Order access required' }, { status: 401, headers });
     }
     const { data, error } = await createServerAdminClient().from('orders')
-      .select('id, status').eq('id', orderId).eq('order_secret', secret).is('user_id', null).maybeSingle();
+      .select('id, status').eq('id', orderId).eq('order_secret', receiptSecret.data).is('user_id', null).maybeSingle();
     if (error) throw error;
     return NextResponse.json({ orders: data ? [data] : [] }, { headers });
   } catch {

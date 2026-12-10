@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Ratelimit } from '@upstash/ratelimit';
-import { Redis } from '@upstash/redis';
+import { createRedisClient } from '@/lib/redis';
 
 /**
  * RATE LIMITING CONFIGURATION
@@ -73,12 +73,14 @@ export interface RateLimitResult {
   remaining: number;
   reset: number;
   retryAfterSeconds?: number;
+  unavailable?: boolean;
 }
 
 // In-memory sliding-window fallback for local development or when Redis env vars are absent
 interface MemoryRecord {
   timestamps: number[];
 }
+const MAX_MEMORY_KEYS = 10_000;
 const memoryStorage = new Map<string, MemoryRecord>();
 
 // Cleanup stale memory records periodically (every 5 minutes)
@@ -100,6 +102,9 @@ export function checkInMemory(identifier: string, limit: number, windowMs: numbe
 
   let record = memoryStorage.get(identifier);
   if (!record) {
+    if (memoryStorage.size >= MAX_MEMORY_KEYS) {
+      return unavailable({ requests: limit, failMode: 'closed' });
+    }
     record = { timestamps: [] };
     memoryStorage.set(identifier, record);
   }
@@ -135,26 +140,21 @@ export function resetInMemoryLimiter(): void {
 }
 
 // Lazy Redis / Upstash client initialization
-let redisClient: Redis | null = null;
+let redisClient: ReturnType<typeof createRedisClient> = null;
+const failureLoggedUntil = new Map<string, number>();
 const ratelimitInstances = new Map<string, Ratelimit>();
 
 function getUpstashRatelimit(config: RateLimitConfig): Ratelimit | null {
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-
-  if (!url || !token) {
-    return null;
-  }
-
-  if (!redisClient) {
-    redisClient = new Redis({ url, token });
-  }
+  redisClient ??= createRedisClient(1200);
+  if (!redisClient) return null;
 
   if (!ratelimitInstances.has(config.name)) {
     const limiter = new Ratelimit({
       redis: redisClient,
       limiter: Ratelimit.slidingWindow(config.requests, config.window),
-      prefix: `@sri-amman/rl:${config.name}`,
+      prefix: `@sri-amman/rl:${process.env.VERCEL_ENV || 'local'}:${config.name}`,
+      timeout: 1500,
+      ephemeralCache: false,
       analytics: false,
     });
     ratelimitInstances.set(config.name, limiter);
@@ -163,42 +163,45 @@ function getUpstashRatelimit(config: RateLimitConfig): Ratelimit | null {
   return ratelimitInstances.get(config.name) || null;
 }
 
-/**
- * Extracts the real client IP:
- * Checks x-forwarded-for first entry, falling back to x-real-ip or req.ip
- */
 export function getClientIp(req: NextRequest): string {
-  const forwarded = req.headers.get('x-forwarded-for');
-  if (forwarded) {
-    const firstIp = forwarded.split(',')[0].trim();
-    if (firstIp) return firstIp;
+  if (process.env.VERCEL === '1') {
+    const ip = req.headers.get('x-vercel-forwarded-for')?.trim();
+    if (ip && /^[0-9a-f:.]{2,45}$/i.test(ip)) return ip;
   }
-  const realIp = req.headers.get('x-real-ip');
-  if (realIp) return realIp.trim();
-
-  return (req as any).ip || '127.0.0.1';
+  return 'unknown';
 }
 
-/**
- * Checks a rate limit for a given identifier against a config.
- * - In development or when Redis env vars are missing: falls back to in-memory sliding window.
- * - In production: uses Upstash Redis. If Redis is unreachable, fails open for browse/search
- *   and fails closed for login, OTP, and orders.
- */
-export async function checkRateLimit(
-  config: RateLimitConfig,
-  identifier: string
-): Promise<RateLimitResult> {
-  const isProd = process.env.NODE_ENV === 'production';
-  const upstashLimiter = getUpstashRatelimit(config);
+export async function pseudonymizeRateLimitKey(secret: string, scope: string, identifier: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const digest = await crypto.subtle.sign('HMAC', key, encoder.encode(JSON.stringify([scope, identifier])));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
 
-  if (!upstashLimiter) {
-    // Missing Redis env vars: use in-memory sliding window
-    return checkInMemory(`${config.name}:${identifier}`, config.requests, config.windowMs);
-  }
+function unavailable(config: { requests: number; failMode: 'open' | 'closed' }): RateLimitResult {
+  const success = config.failMode === 'open';
+  return { success, limit: config.requests, remaining: 0, reset: Date.now() + 60_000, retryAfterSeconds: success ? undefined : 60 };
+}
 
+export async function checkRateLimit(config: RateLimitConfig, identifier: string): Promise<RateLimitResult> {
+  const secret = process.env.RATE_LIMIT_KEY_SECRET;
+  const production = process.env.NODE_ENV === 'production';
+  const local = () => checkInMemory(`${config.name}:${identifier}`, config.requests, config.windowMs);
+  const degraded = () => {
+    if (!production) return local();
+    const now = Date.now();
+    if (now >= (failureLoggedUntil.get(config.name) ?? 0)) {
+      failureLoggedUntil.set(config.name, now + 60_000);
+      console.warn(JSON.stringify({ event: 'RATE_LIMIT_BACKEND_UNAVAILABLE', policy: config.name, mode: config.failMode }));
+    }
+    return config.failMode === 'open' ? local() : { ...unavailable(config), unavailable: true };
+  };
   try {
-    const res = await upstashLimiter.limit(identifier);
+    const limiter = secret && secret.length >= 32 ? getUpstashRatelimit(config) : null;
+    if (!limiter || !secret) return degraded();
+    const key = await pseudonymizeRateLimitKey(secret, config.name, identifier);
+    const res = await limiter.limit(key);
+    if (res.reason === 'timeout') return degraded();
     const now = Date.now();
     const retryAfter = res.success ? undefined : Math.max(1, Math.ceil((res.reset - now) / 1000));
 
@@ -209,39 +212,23 @@ export async function checkRateLimit(
       reset: res.reset,
       retryAfterSeconds: retryAfter,
     };
-  } catch (err) {
-    console.error(`[RateLimit] Upstash error on ${config.name} (${identifier}):`, err);
-
-    if (isProd && config.failMode === 'closed') {
-      // Fail closed for security sensitive endpoints (login, OTP, orders)
-      return {
-        success: false,
-        limit: config.requests,
-        remaining: 0,
-        reset: Date.now() + 60000,
-        retryAfterSeconds: 60,
-      };
-    }
-
-    // Fail open for search/browse or fallback to in-memory
-    return checkInMemory(`${config.name}:${identifier}`, config.requests, config.windowMs);
+  } catch {
+    return degraded();
   }
 }
 
-/**
- * Returns a standardized 429 Too Many Requests response with Retry-After header.
- */
 export function createRateLimitResponse(
-  retryAfterSeconds: number = 60,
+  result: RateLimitResult,
   message: string = 'Too many requests. Please try again later.'
 ): NextResponse {
+  const retryAfterSeconds = result.retryAfterSeconds ?? 60;
   return NextResponse.json(
     {
-      error: message,
+      error: result.unavailable ? 'This service is temporarily unavailable. Please retry shortly.' : message,
       retryAfter: retryAfterSeconds,
     },
     {
-      status: 429,
+      status: result.unavailable ? 503 : 429,
       headers: {
         'Retry-After': String(retryAfterSeconds),
         'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + retryAfterSeconds),

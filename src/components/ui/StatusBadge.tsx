@@ -65,7 +65,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
         break;
       case 3:
       case 'delivered':
-        label = label || 'Delivered & Settled';
+        label = label || 'Delivered';
         icon = <CheckCircle2 className="w-3.5 h-3.5" />;
         colorClasses = 'bg-slate-200 text-slate-800 border-slate-300';
         break;
@@ -81,7 +81,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
   // 2. Payment Badges
   if (payment) {
     if (payment === 'upi') {
-      label = label || 'UPI Paid';
+      label = label || 'UPI';
       icon = <CreditCard className="w-3.5 h-3.5" />;
       colorClasses = 'bg-[#97F5CC] text-[#002115] border-[#047857]/30';
     } else {

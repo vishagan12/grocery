@@ -5,9 +5,18 @@ import { useStore } from '@/context/StoreContext';
 import { t } from '@/data/translations';
 import { IconTag, IconTruck } from './Icons';
 
+const bannerSizes = '(min-width: 1280px) 610px, (min-width: 768px) calc(50vw - 34px), calc(100vw - 24px)';
+
 export default function PromoBanners() {
   const { state, dispatch } = useStore();
   const lang = state.lang;
+
+  function browse(sort: string) {
+    dispatch({ type: 'SET_SEARCH', query: '' });
+    dispatch({ type: 'SET_CATEGORY', category: 'all' });
+    dispatch({ type: 'SET_SORT', sort });
+    dispatch({ type: 'SET_PAGE', page: 'products' });
+  }
 
   return (
     <section className="py-4 sm:py-6 bg-white">
@@ -17,23 +26,19 @@ export default function PromoBanners() {
           <div
             role="button"
             tabIndex={0}
-            onClick={() => {
-              dispatch({ type: 'SET_PAGE', page: 'products' });
-              dispatch({ type: 'SET_CATEGORY', category: 'all' });
-              dispatch({ type: 'SET_SORT', sort: 'discount' });
-            }}
+            onClick={() => browse('discount')}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                dispatch({ type: 'SET_PAGE', page: 'products' });
-                dispatch({ type: 'SET_CATEGORY', category: 'all' });
-                dispatch({ type: 'SET_SORT', sort: 'discount' });
+                browse('discount');
               }
             }}
             className="relative rounded-2xl sm:rounded-3xl overflow-hidden group hover:shadow-lg transition-all duration-300 cursor-pointer min-h-[160px] sm:min-h-[190px] flex items-center p-4 sm:p-7 shadow-2xs border border-emerald-900/10 select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-apple"
           >
             <img
               src="/images/promo-wholesale.webp"
+              srcSet="/images/promo-wholesale.webp 400w, /images/promo-wholesale-2x.webp 800w"
+              sizes={bannerSizes}
               alt="Weekend Grocery Deals"
               width={800}
               height={360}
@@ -60,21 +65,19 @@ export default function PromoBanners() {
           <div
             role="button"
             tabIndex={0}
-            onClick={() => {
-              dispatch({ type: 'SET_PAGE', page: 'products' });
-              dispatch({ type: 'SET_CATEGORY', category: 'all' });
-            }}
+            onClick={() => browse('popularity')}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                dispatch({ type: 'SET_PAGE', page: 'products' });
-                dispatch({ type: 'SET_CATEGORY', category: 'all' });
+                browse('popularity');
               }
             }}
             className="relative rounded-2xl sm:rounded-3xl overflow-hidden group hover:shadow-lg transition-all duration-300 cursor-pointer min-h-[160px] sm:min-h-[190px] flex items-center p-4 sm:p-7 shadow-2xs border border-emerald-900/10 select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-apple"
           >
             <img
               src="/images/promo-festival.webp"
+              srcSet="/images/promo-festival.webp 400w, /images/promo-festival-2x.webp 800w"
+              sizes={bannerSizes}
               alt="Express Delivery Fresh Produce"
               width={800}
               height={360}

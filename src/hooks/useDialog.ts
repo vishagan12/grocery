@@ -1,21 +1,19 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useLayoutEffect } from 'react';
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 const dialogStack: symbol[] = [];
-let savedBodyStyles: { overflow: string; touchAction: string } | null = null;
+let savedBodyStyles: { overflow: string } | null = null;
 
 function lockScroll(id: symbol) {
   if (dialogStack.length === 0) {
     savedBodyStyles = {
       overflow: document.body.style.overflow,
-      touchAction: document.body.style.touchAction,
     };
     document.body.style.overflow = 'hidden';
-    document.body.style.touchAction = 'none';
   }
   dialogStack.push(id);
 }
@@ -25,7 +23,6 @@ function unlockScroll(id: symbol) {
   if (index !== -1) dialogStack.splice(index, 1);
   if (dialogStack.length === 0 && savedBodyStyles) {
     document.body.style.overflow = savedBodyStyles.overflow;
-    document.body.style.touchAction = savedBodyStyles.touchAction;
     savedBodyStyles = null;
   }
 }
@@ -38,7 +35,7 @@ function unlockScroll(id: symbol) {
 export function useDialog<T extends HTMLElement = HTMLDivElement>(open: boolean, onClose: () => void) {
   const panelRef = useRef<T>(null);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  useLayoutEffect(() => { onCloseRef.current = onClose; }, [onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -56,6 +53,7 @@ export function useDialog<T extends HTMLElement = HTMLDivElement>(open: boolean,
     function handleKeyDown(e: KeyboardEvent) {
       if (dialogStack[dialogStack.length - 1] !== id) return;
       if (e.key === 'Escape') {
+        e.preventDefault();
         onCloseRef.current();
         return;
       }
@@ -73,7 +71,7 @@ export function useDialog<T extends HTMLElement = HTMLDivElement>(open: boolean,
       if (e.shiftKey && (document.activeElement === first || !panelRef.current.contains(document.activeElement))) {
         e.preventDefault();
         last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
+      } else if (!e.shiftKey && (document.activeElement === last || !panelRef.current.contains(document.activeElement))) {
         e.preventDefault();
         first.focus();
       }
@@ -82,8 +80,9 @@ export function useDialog<T extends HTMLElement = HTMLDivElement>(open: boolean,
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
+      const wasTop = dialogStack.at(-1) === id;
       unlockScroll(id);
-      if (previouslyFocused && document.contains(previouslyFocused)) {
+      if (wasTop && previouslyFocused && document.contains(previouslyFocused)) {
         previouslyFocused.focus({ preventScroll: true });
       }
     };

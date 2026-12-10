@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Package,
   Plus,
@@ -116,7 +116,7 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
     originEn: '',
     badge: '',
     variants: [
-      { id: 'v1', label: '1 pack', price: 50, mrp: 60, stock_qty: 20 },
+      { id: '', label: '1 pack', price: 50, mrp: 60, stock_qty: 20 },
     ],
   });
 
@@ -125,10 +125,11 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
   const [productToDelete, setProductToDelete] = useState<AdminProductData | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // Sync category if prop changes
-  useEffect(() => {
+  const [previousFilterCategory, setPreviousFilterCategory] = useState(initialFilterCategory);
+  if (initialFilterCategory !== previousFilterCategory) {
+    setPreviousFilterCategory(initialFilterCategory);
     if (initialFilterCategory) setSelectedCategory(initialFilterCategory);
-  }, [initialFilterCategory]);
+  }
 
   // Open Form for Adding New Product
   const handleOpenAddForm = () => {
@@ -146,7 +147,7 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
       originEn: 'Madurai, Tamil Nadu',
       badge: '',
       variants: [
-        { id: `v-${Date.now()}-1`, label: '1 kg', price: 60, mrp: 75, stock_qty: 25 },
+        { id: crypto.randomUUID(), label: '1 kg', price: 60, mrp: 75, stock_qty: 25 },
       ],
     });
     setIsFormOpen(true);
@@ -169,7 +170,7 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
       badge: prod.badge || '',
       variants: prod.variants && prod.variants.length > 0
         ? prod.variants.map((v) => ({ ...v }))
-        : [{ id: `${prod.id}-v1`, label: 'Standard Pack', price: 50, mrp: 60, stock_qty: 20 }],
+        : [],
     });
     setIsFormOpen(true);
   };
@@ -196,9 +197,11 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
   };
 
   // Save Product (Create or Update)
+  const [saveError, setSaveError] = useState<string | null>(null);
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!validateForm()) return;
+    setSaveError(null);
+    if (isSaving || !validateForm()) return;
 
     setIsSaving(true);
     try {
@@ -206,13 +209,14 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
         await onUpdateProduct({
           ...formData,
           id: editingProduct.id,
+          removedVariantIds: editingProduct.variants.filter((old) => !formData.variants.some((variant) => variant.id === old.id)).map((old) => old.id),
         });
       } else {
         await onCreateProduct(formData);
       }
       setIsFormOpen(false);
     } catch (err) {
-      console.error('Save product failed:', err);
+      setSaveError(err instanceof Error ? err.message : 'Product could not be saved. Please retry.');
     } finally {
       setIsSaving(false);
     }
@@ -240,11 +244,11 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
       variants: [
         ...prev.variants,
         {
-          id: `v-${Date.now()}-${prev.variants.length + 1}`,
+          id: crypto.randomUUID(),
           label: `${prev.variants.length + 1} kg`,
           price: 100,
           mrp: 120,
-          stock_qty: 20,
+          stock_qty: editingProduct ? 0 : 20,
         },
       ],
     }));
@@ -903,6 +907,7 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
         size="lg"
       >
         <form onSubmit={handleSaveProduct} className="space-y-6">
+          {saveError && <p role="alert" className="text-rose-700">{saveError}</p>}
           {/* Section 1: Basic Information */}
           <FormSection
             title="Basic Information"
@@ -1032,7 +1037,8 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
                       />
 
                       <Input
-                        label="Stock (Units) *"
+                        label={editingProduct ? "Stock (managed in Inventory)" : "Stock (Units) *"}
+                        disabled={Boolean(editingProduct)}
                         type="number"
                         value={v.stock_qty}
                         onChange={(e) =>
@@ -1048,8 +1054,9 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
                         Savings to Customer: <span className="text-[#143B0D] font-bold">{discountPct}% OFF</span>
                       </span>
                       {isVariantLow && (
-                        <span className="text-[#BA1A1A] font-bold">
-                          ⚠️ Warning: &lt; 5 buffer auto-disables item online
+                        <span className="inline-flex items-center gap-1 font-bold text-[#BA1A1A]">
+                          <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                          Warning: &lt; 5 buffer auto-disables item online
                         </span>
                       )}
                     </div>
@@ -1110,7 +1117,7 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
           {/* Section 4: Storefront Visibility */}
           <FormSection
             title="Storefront Visibility"
-            description="Control whether customers can browse and purchase this product"
+            description={editingProduct ? "Change storefront availability from Inventory." : "Control whether customers can purchase this product."}
           >
             <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 border border-slate-200">
               <div>
@@ -1120,6 +1127,7 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
                 </p>
               </div>
               <Toggle
+                disabled={Boolean(editingProduct)}
                 checked={formData.inStock}
                 onChange={(checked) => setFormData({ ...formData, inStock: checked })}
               />

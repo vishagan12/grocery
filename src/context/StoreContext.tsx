@@ -1,15 +1,21 @@
 'use client';
 
-import React, { createContext, useContext, useReducer, useEffect, useState, useCallback } from 'react';
-import { products, Product } from '@/data/products';
+import { useVisibleRefresh } from '@/hooks/useVisibleRefresh';
+import { resolveVariant, sameVariant, variantSelection, type VariantSelection } from '@/lib/cartVariant';
+
+import React, { createContext, useContext, useReducer, useEffect, useState, useCallback, useRef, useLayoutEffect } from 'react';
+import { legacyGuestReceipts, readBrowserPreferences } from '@/lib/browserPreferences';
+import type { Tables } from '@/lib/database.types';
+import { type Category, type Product } from '@/data/products';
+import { useRouter } from 'next/navigation';
 import { Lang } from '@/data/translations';
 import { supabase } from '@/lib/supabase';
 import { DEFAULT_SHOP_COORDS, SHOP_MAPS_URL } from '@/lib/geofence';
 import { FREE_DELIVERY_THRESHOLD, STANDARD_DELIVERY_FEE, getCouponDiscount } from '@/lib/brand';
 
-export type CartItem = {
+export type CartItem = VariantSelection & {
   productId: string;
-  variantIndex: number;
+  unitPrice?: number;
   quantity: number;
 };
 
@@ -61,9 +67,52 @@ export interface SavedAddress {
   recipientPhone?: string;
 }
 
+function mapSavedAddress(row: Tables<'addresses'>): SavedAddress {
+  return {
+    id: String(row.id),
+    tag: row.tag === 'Work' || row.tag === 'Other' ? row.tag : 'Home',
+    customLabel: row.custom_label ?? undefined,
+    houseNo: row.house_no || '',
+    street: row.street || '',
+    area: row.area || '',
+    landmark: row.landmark ?? undefined,
+    city: row.city || 'Madurai',
+    pincode: row.pincode || '',
+    lat: Number(row.lat) || 0,
+    lng: Number(row.lng) || 0,
+    distanceKm: Number(row.distance_km) || 0,
+    isDefault: Boolean(row.is_default),
+    isForSomeoneElse: Boolean(row.is_for_someone_else),
+    recipientName: row.recipient_name ?? undefined,
+    recipientPhone: row.recipient_phone ?? undefined,
+  };
+}
+
+function addressValues(address: SavedAddress) {
+  return {
+    tag: address.tag,
+    custom_label: address.customLabel ?? null,
+    house_no: address.houseNo,
+    street: address.street,
+    area: address.area,
+    landmark: address.landmark ?? null,
+    city: address.city || 'Madurai',
+    pincode: address.pincode,
+    lat: address.lat,
+    lng: address.lng,
+    distance_km: address.distanceKm,
+    is_default: address.isDefault,
+    is_for_someone_else: Boolean(address.isForSomeoneElse),
+    recipient_name: address.recipientName ?? null,
+    recipient_phone: address.recipientPhone ?? null,
+  };
+}
+
 type StoreState = {
   lang: Lang;
   catalog: Product[];
+  categories: Category[];
+  catalogStatus: 'loading' | 'available' | 'closed' | 'unavailable';
   cart: CartItem[];
   wishlist: string[]; // product IDs in wishlist
   orders: Order[];
@@ -71,6 +120,7 @@ type StoreState = {
   searchQuery: string;
   activeCategory: string;
   currentPage: string;
+  userId: string | null;
   loginPhone: string;
   userName: string;
   userDob: string;
@@ -85,14 +135,13 @@ type StoreState = {
   savedAddresses: SavedAddress[];
   selectedAddressId: string | null;
   shopCoords: { lat: number; lng: number; shopUrl: string };
-  sessionExpiresAt?: number | null;
 };
 
 type StoreAction =
   | { type: 'SET_LANG'; lang: Lang }
-  | { type: 'ADD_TO_CART'; productId: string; variantIndex: number; quantity?: number }
-  | { type: 'REMOVE_FROM_CART'; productId: string; variantIndex: number }
-  | { type: 'UPDATE_QUANTITY'; productId: string; variantIndex: number; quantity: number }
+  | ({ type: 'ADD_TO_CART'; productId: string; quantity?: number } & VariantSelection)
+  | ({ type: 'REMOVE_FROM_CART'; productId: string } & VariantSelection)
+  | ({ type: 'UPDATE_QUANTITY'; productId: string; quantity: number } & VariantSelection)
   | { type: 'CLEAR_CART' }
   | { type: 'APPLY_COUPON'; code: string; discount: number }
   | { type: 'REMOVE_COUPON' }
@@ -101,19 +150,21 @@ type StoreAction =
   | { type: 'CLEAR_WISHLIST' }
   | { type: 'SET_SEARCH'; query: string }
   | { type: 'SET_CATEGORY'; category: string }
+  | { type: 'SYNC_CATALOG_FILTERS'; query: string; category: string }
+  | { type: 'SYNC_PAGE'; page: string }
   | { type: 'SET_PAGE'; page: string }
-  | { type: 'SET_LOGIN'; phone: string; name?: string; dob?: string; loggedIn: boolean }
-  | { type: 'LOGOUT' }
+  | { type: 'SET_LOGIN'; userId: string; phone: string; name?: string; dob?: string; loggedIn: boolean }
+  | { type: 'LOGOUT' | 'SESSION_MISSING' }
   | { type: 'SHOW_TOAST'; message: string }
   | { type: 'HIDE_TOAST' }
   | { type: 'SET_PRODUCT_DETAIL'; id: string | null }
-  | { type: 'ADD_ORDER'; order: Order }
-  | { type: 'PLACE_ORDER'; order: Order }
+  | { type: 'ADD_ORDER'; order: Order; purchased?: CartItem[]; userId: string | null }
+  | { type: 'LOAD_ORDER_HISTORY'; orders: Order[]; userId: string }
   | { type: 'ADVANCE_ORDER'; orderId: string }
   | { type: 'SET_SORT'; sort: string }
   | { type: 'SET_LOCATION'; location: UserLocation }
   | { type: 'SET_LOCATION_MODAL'; open: boolean }
-  | { type: 'SET_CATALOG'; products: Product[] }
+  | { type: 'SET_CATALOG'; products?: Product[]; categories?: Category[]; status: StoreState['catalogStatus'] }
   | { type: 'UPDATE_ORDER_STATUS_LIVE'; orderId: string; status: number }
   | { type: 'SET_ADDRESSES'; addresses: SavedAddress[]; selectedId?: string | null }
   | { type: 'ADD_ADDRESS'; address: SavedAddress }
@@ -134,7 +185,9 @@ const defaultLocation: UserLocation = {
 
 const initialState: StoreState = {
   lang: 'en',
-  catalog: products,
+  catalog: [],
+  categories: [],
+  catalogStatus: 'loading',
   cart: [],
   wishlist: [],
   orders: [],
@@ -142,9 +195,10 @@ const initialState: StoreState = {
   searchQuery: '',
   activeCategory: 'all',
   currentPage: 'home',
+  userId: null,
   loginPhone: '',
-  userName: 'Vishagan',
-  userDob: '12 Dec 2006',
+  userName: '',
+  userDob: '',
   isLoggedIn: false,
   toastMessage: '',
   productDetailId: null,
@@ -156,7 +210,6 @@ const initialState: StoreState = {
   savedAddresses: [],
   selectedAddressId: null,
   shopCoords: { ...DEFAULT_SHOP_COORDS, shopUrl: SHOP_MAPS_URL },
-  sessionExpiresAt: null,
 };
 
 function reducer(state: StoreState, action: StoreAction): StoreState {
@@ -165,49 +218,31 @@ function reducer(state: StoreState, action: StoreAction): StoreState {
       return { ...state, lang: action.lang };
 
     case 'ADD_TO_CART': {
-      const existing = state.cart.find(
-        (i) => i.productId === action.productId && i.variantIndex === action.variantIndex
-      );
-      if (existing) {
-        return {
-          ...state,
-          cart: state.cart.map((i) =>
-            i.productId === action.productId && i.variantIndex === action.variantIndex
-              ? { ...i, quantity: i.quantity + (action.quantity || 1) }
-              : i
-          ),
-        };
-      }
+      const product = state.catalog.find((entry) => entry.id === action.productId);
+      const selected = action.variantId || action.variantLabel
+        ? action : variantSelection(action.variantIndex, product?.variants[action.variantIndex]);
+      const variant = product && resolveVariant(product.variants, selected);
+      if (state.catalogStatus !== 'available' || !product?.inStock || !variant) return state;
+      const canonical = variantSelection(product.variants.indexOf(variant), variant);
+      const existing = state.cart.find((item) => item.productId === action.productId && sameVariant(item, canonical));
+      const quantity = action.quantity ?? 1;
       return {
         ...state,
-        cart: [...state.cart, { productId: action.productId, variantIndex: action.variantIndex, quantity: action.quantity || 1 }],
+        cart: existing
+          ? state.cart.map((item) => item === existing ? { ...item, quantity: item.quantity + quantity } : item)
+          : [...state.cart, { productId: action.productId, quantity, ...canonical }],
       };
     }
 
     case 'REMOVE_FROM_CART':
-      return {
-        ...state,
-        cart: state.cart.filter(
-          (i) => !(i.productId === action.productId && i.variantIndex === action.variantIndex)
-        ),
-      };
-
     case 'UPDATE_QUANTITY': {
-      if (action.quantity <= 0) {
-        return {
-          ...state,
-          cart: state.cart.filter(
-            (i) => !(i.productId === action.productId && i.variantIndex === action.variantIndex)
-          ),
-        };
-      }
+      const quantity = action.type === 'REMOVE_FROM_CART' ? 0 : action.quantity;
       return {
         ...state,
-        cart: state.cart.map((i) =>
-          i.productId === action.productId && i.variantIndex === action.variantIndex
-            ? { ...i, quantity: action.quantity }
-            : i
-        ),
+        cart: state.cart.flatMap((item) => {
+          if (item.productId !== action.productId || !sameVariant(item, action)) return [item];
+          return quantity > 0 ? [{ ...item, quantity }] : [];
+        }),
       };
     }
 
@@ -242,28 +277,42 @@ function reducer(state: StoreState, action: StoreAction): StoreState {
     case 'SET_CATEGORY':
       return { ...state, activeCategory: action.category };
 
+    case 'SYNC_CATALOG_FILTERS':
+      return { ...state, activeCategory: action.category, searchQuery: action.query };
+
+    case 'SYNC_PAGE':
     case 'SET_PAGE':
       return { ...state, currentPage: action.page, productDetailId: action.page === 'home' ? null : state.productDetailId };
 
-    case 'SET_LOGIN':
+    case 'SET_LOGIN': {
+      const sameAccount = state.userId === action.userId;
       return {
         ...state,
+        ...(sameAccount ? {} : { orders: [], savedAddresses: [], selectedAddressId: null, location: defaultLocation }),
+        userId: action.userId,
         loginPhone: action.phone,
-        userName: action.name || state.userName || 'Vishagan',
-        userDob: action.dob || state.userDob || '12 Dec 2006',
+        userName: action.name ?? (sameAccount ? state.userName : ''),
+        userDob: action.dob ?? (sameAccount ? state.userDob : ''),
         isLoggedIn: action.loggedIn,
-        sessionExpiresAt: action.loggedIn ? Date.now() + 7 * 24 * 60 * 60 * 1000 : null,
       };
+    }
 
+    case 'SESSION_MISSING':
+      if (!state.userId) return state;
+      // A guest keeps the receipt for the current visit.
+      // Fall through for a previously signed-in user.
     case 'LOGOUT':
       return {
         ...state,
+        userId: null,
         isLoggedIn: false,
         loginPhone: '',
         userName: '',
+        userDob: '',
+        orders: [],
         savedAddresses: [],
         selectedAddressId: null,
-        sessionExpiresAt: null,
+        location: defaultLocation,
       };
 
     case 'SHOW_TOAST':
@@ -275,9 +324,25 @@ function reducer(state: StoreState, action: StoreAction): StoreState {
     case 'SET_PRODUCT_DETAIL':
       return { ...state, productDetailId: action.id };
 
-    case 'ADD_ORDER':
-    case 'PLACE_ORDER':
-      return { ...state, orders: [action.order, ...state.orders] };
+    case 'ADD_ORDER': {
+      if (action.userId !== state.userId) return state;
+      const cart = state.cart.flatMap((entry) => {
+        const placed = (action.purchased ?? action.order.items).find((item) =>
+          item.productId === entry.productId && sameVariant(item, entry));
+        const quantity = entry.quantity - (placed?.quantity ?? 0);
+        return quantity > 0 ? [{ ...entry, quantity }] : [];
+      });
+      return { ...state, orders: [action.order, ...state.orders.filter((order) => order.id !== action.order.id)], cart, appliedCoupon: null, couponDiscount: 0 };
+    }
+
+    case 'LOAD_ORDER_HISTORY': {
+      if (action.userId !== state.userId) return state;
+      const recentOrders = new Map(action.orders.map((order) => [order.id, order]));
+      for (const order of state.orders) {
+        if (!recentOrders.has(order.id)) recentOrders.set(order.id, order);
+      }
+      return { ...state, orders: Array.from(recentOrders.values()).sort((a, b) => b.timestamp - a.timestamp) };
+    }
 
     case 'ADVANCE_ORDER':
       return {
@@ -288,7 +353,7 @@ function reducer(state: StoreState, action: StoreAction): StoreState {
       };
 
     case 'SET_CATALOG':
-      return { ...state, catalog: action.products };
+      return { ...state, catalog: action.products ?? state.catalog, categories: action.categories ?? state.categories, catalogStatus: action.status };
 
     case 'UPDATE_ORDER_STATUS_LIVE':
       return {
@@ -400,7 +465,7 @@ type StoreContextType = {
   getCartDiscount: () => number;
   getDeliveryFee: () => number;
   getCartTotal: () => number;
-  getItemQuantity: (productId: string, variantIndex: number) => number;
+  getItemQuantity: (productId: string, variantIndex: number, variant?: Product['variants'][number]) => number;
   isWishlisted: (productId: string) => boolean;
   toggleWishlist: (productId: string) => void;
   showToast: (msg: string) => void;
@@ -412,8 +477,46 @@ type StoreContextType = {
 
 const StoreContext = createContext<StoreContextType | null>(null);
 
+function catalogUrl({ query, category }: { query: string; category: string }) {
+  const search = new URLSearchParams();
+  if (query.trim()) search.set('q', query.trim().slice(0, 60));
+  if (category !== 'all') search.set('category', category);
+  return search.size ? '/products?' + search : '/products';
+}
+
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [state, dispatch] = useReducer(reducer, initialState);
+  const router = useRouter();
+  const selectedProduct = React.useRef<string | null>(null);
+  const catalogFilters = React.useRef({ query: '', category: 'all' });
+  const navigateOrDispatch = useCallback((action: StoreAction) => {
+    if (action.type === 'SET_PRODUCT_DETAIL') selectedProduct.current = action.id;
+    if (action.type === 'SYNC_CATALOG_FILTERS') {
+      catalogFilters.current = { query: action.query, category: action.category };
+    }
+    if (action.type === 'SET_SEARCH' || action.type === 'SET_CATEGORY') {
+      const filters = catalogFilters.current;
+      if (action.type === 'SET_SEARCH') filters.query = action.query;
+      else filters.category = action.category;
+      if (window.location.pathname === '/products') {
+        const url = catalogUrl(filters);
+        if (url !== window.location.pathname + window.location.search) {
+          if (action.type === 'SET_CATEGORY') window.history.pushState(null, '', url);
+          else window.history.replaceState(null, '', url);
+        }
+      }
+    }
+    if (action.type === 'SET_PAGE') {
+      const path = action.page === 'product-detail' && selectedProduct.current
+        ? '/products/' + encodeURIComponent(selectedProduct.current)
+        : action.page === 'home' ? '/' : action.page === 'products' ? catalogUrl(catalogFilters.current) : '/' + action.page;
+      const current = action.page === 'products'
+        ? window.location.pathname + window.location.search
+        : window.location.pathname;
+      if (current !== path) router.push(path);
+    }
+    dispatch(action);
+  }, [router]);
   const [mounted, setMounted] = useState(false);
 
   // Load shop coordinates from dynamic resolver
@@ -435,169 +538,145 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       .catch(() => {});
   }, []);
 
+  const preferencesReady = useRef(false);
+
   // Initial local state restoration
   useEffect(() => {
-    setMounted(true);
-    try {
-      const saved = localStorage.getItem('sriAmmanStore');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        let initialWishlist: string[] = Array.isArray(parsed.wishlist) ? parsed.wishlist : [];
-        const isLegacyMock =
-          initialWishlist.length === 3 &&
-          initialWishlist.includes('mil-1') &&
-          initialWishlist.includes('ric-1') &&
-          initialWishlist.includes('oil-1');
-        if (isLegacyMock) {
-          initialWishlist = [];
+    const restorePreferences = window.setTimeout(() => {
+      setMounted(true);
+      try {
+        const saved = localStorage.getItem('sriAmmanStore');
+        if (saved) {
+          for (const receipt of legacyGuestReceipts(saved)) {
+            localStorage.setItem('sas_guest_tracking:' + receipt.id.toUpperCase().replace(/^#/, ''), JSON.stringify(receipt));
+          }
+          dispatch({ type: 'LOAD_STATE', state: readBrowserPreferences(saved) });
         }
+        preferencesReady.current = true;
+      } catch {}
+    }, 0);
 
-        // Clean out legacy mock default location if it has the old hardcoded 1.8km mock
-        const parsedLoc = parsed.location;
-        const isLegacyLoc = parsedLoc && parsedLoc.area === 'K.K. Nagar' && parsedLoc.distanceKm === 1.8;
-
-        // Check session expiration (7 days TTL)
-        const sessionExpiresAt = parsed.sessionExpiresAt;
-        const isSessionValid =
-          Boolean(parsed.isLoggedIn) &&
-          typeof sessionExpiresAt === 'number' &&
-          Date.now() < sessionExpiresAt;
-
-        dispatch({
-          type: 'LOAD_STATE',
-          state: {
-            cart: parsed.cart || [],
-            wishlist: initialWishlist,
-            orders: parsed.orders || [],
-            lang: parsed.lang || 'en',
-            isLoggedIn: isSessionValid,
-            loginPhone: isSessionValid ? parsed.loginPhone || '' : '',
-            userName: isSessionValid ? parsed.userName || 'Vishagan' : 'Vishagan',
-            userDob: isSessionValid ? parsed.userDob || '12 Dec 2006' : '12 Dec 2006',
-            location: isLegacyLoc ? defaultLocation : parsed.location || defaultLocation,
-            sessionExpiresAt: isSessionValid ? sessionExpiresAt : null,
-          },
-        });
-      }
-
-      // Check live Supabase Auth session via cookies
-      supabase.auth.getUser().then(({ data: { user } }) => {
-        if (user) {
-          const userPhone = user.phone || '';
-          const metaName = user.user_metadata?.full_name || '';
-          const metaDob = user.user_metadata?.dob || '';
-
-          dispatch({
-            type: 'SET_LOGIN',
-            phone: userPhone,
-            name: metaName || 'Customer',
-            dob: metaDob || '12 Dec 2006',
-            loggedIn: true,
-          });
-        }
-      }).catch(() => {});
-    } catch (e) {
-      // ignore
-    }
-  }, []);
-
-  // Sync addresses whenever loginPhone changes or on initial mount
-  useEffect(() => {
-    const currentPhone = state.loginPhone || 'guest';
-    let loadedAddresses: SavedAddress[] = [];
-
-    try {
-      const local = localStorage.getItem(`sas_addresses_${currentPhone}`);
-      if (local) {
-        const parsed = JSON.parse(local);
-        if (Array.isArray(parsed)) {
-          loadedAddresses = parsed;
-        }
-      }
-    } catch {}
-
-    // Also fetch from Supabase if phone is set
-    async function fetchSupabaseAddresses() {
-      if (!state.loginPhone) {
-        if (loadedAddresses.length > 0) {
-          dispatch({ type: 'SET_ADDRESSES', addresses: loadedAddresses });
-        }
+    let disposed = false;
+    let generation = 0;
+    const refreshUser = async () => {
+      const request = ++generation;
+      const { data: { user } } = await supabase.auth.getUser();
+      if (disposed || request !== generation) return;
+      if (!user) {
+        dispatch({ type: 'SESSION_MISSING' });
         return;
       }
+      const phone = user.phone?.replace(/^\+?91(\d{10})$/, '+91-$1') || '';
+      dispatch({
+        type: 'SET_LOGIN',
+        userId: user.id,
+        phone,
+        name: user.user_metadata?.full_name || 'Customer',
+        dob: user.user_metadata?.dob || '',
+        loggedIn: true,
+      });
+    };
+    const sync = () => { void refreshUser().catch(() => {}); };
+    sync();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        generation++;
+        dispatch({ type: 'LOGOUT' });
+      }
+    });
+    window.addEventListener('focus', sync);
+    return () => {
+      disposed = true;
+      window.clearTimeout(restorePreferences);
+      subscription.unsubscribe();
+      window.removeEventListener('focus', sync);
+    };
+  }, []);
 
+  const currentUserId = useRef(state.userId);
+  useLayoutEffect(() => { currentUserId.current = state.userId; }, [state.userId]);
+
+  useEffect(() => {
+    if (!state.userId) return;
+    let current = true;
+    void (async () => {
+      const { data, error } = await supabase.from('addresses').select('*').eq('user_id', state.userId);
+      if (!current || currentUserId.current !== state.userId || error || !data) return;
+      const canonical = data.map(mapSavedAddress);
+      dispatch({ type: 'SET_ADDRESSES', addresses: canonical });
       try {
-        const { data, error } = await supabase
-          .from('addresses')
-          .select('*')
-          .eq('phone', state.loginPhone);
+        const phone = state.loginPhone;
+        if (!phone) return;
+        const key = 'sas_addresses_' + phone;
+        const legacy = JSON.parse(localStorage.getItem(key) ?? 'null');
+        if (Array.isArray(legacy) && legacy.every((entry) => entry && canonical.some((address) =>
+          address.houseNo === entry.houseNo && address.street === entry.street &&
+          address.area === entry.area && address.pincode === entry.pincode && address.tag === entry.tag &&
+          address.lat === entry.lat && address.lng === entry.lng &&
+          (address.landmark ?? '') === (entry.landmark ?? '') &&
+          (address.customLabel ?? '') === (entry.customLabel ?? '') &&
+          (address.recipientName ?? '') === (entry.recipientName ?? '') &&
+          (address.recipientPhone ?? '') === (entry.recipientPhone ?? '')))) localStorage.removeItem(key);
+      } catch {}
+    })();
+    return () => { current = false; };
+  }, [state.userId, state.loginPhone]);
 
-        if (!error && Array.isArray(data) && data.length > 0) {
-          const supaList: SavedAddress[] = data.map((row: any) => ({
-            id: String(row.id),
-            tag: row.tag || 'Home',
-            customLabel: row.custom_label || undefined,
-            houseNo: row.house_no || '',
-            street: row.street || '',
-            area: row.area || '',
-            landmark: row.landmark || undefined,
-            city: row.city || 'Madurai',
-            pincode: row.pincode || '',
-            lat: Number(row.lat) || 0,
-            lng: Number(row.lng) || 0,
-            distanceKm: Number(row.distance_km) || 0,
-            isDefault: Boolean(row.is_default),
-            isForSomeoneElse: Boolean(row.is_for_someone_else),
-            recipientName: row.recipient_name || undefined,
-            recipientPhone: row.recipient_phone || undefined,
-          }));
-
-          const mergedMap = new Map<string, SavedAddress>();
-          [...supaList, ...loadedAddresses].forEach((a) => {
-            const key = `${a.houseNo.toLowerCase().trim()}_${a.street.toLowerCase().trim()}`;
-            if (!mergedMap.has(key)) {
-              mergedMap.set(key, a);
-            }
-          });
-          const merged = Array.from(mergedMap.values());
-          dispatch({ type: 'SET_ADDRESSES', addresses: merged });
-          localStorage.setItem(`sas_addresses_${currentPhone}`, JSON.stringify(merged));
-          return;
-        }
-      } catch (err) {
-        // Fallback to local
-      }
-
-      if (loadedAddresses.length > 0) {
-        dispatch({ type: 'SET_ADDRESSES', addresses: loadedAddresses });
-      }
-    }
-
-    fetchSupabaseAddresses();
-  }, [state.loginPhone]);
+  useEffect(() => {
+    const userId = state.userId;
+    if (!userId) return;
+    const controller = new AbortController();
+    type HistoryRow = Pick<Tables<'orders'>,
+      'id' | 'subtotal' | 'discount' | 'delivery_fee' | 'total' | 'payment_method' | 'address' | 'phone' |
+      'status' | 'created_at' | 'is_for_someone_else' | 'recipient_name' | 'recipient_phone'
+    > & {
+      order_items: Pick<Tables<'order_items'>, 'product_id' | 'variant_label' | 'quantity' | 'price'>[];
+    };
+    void (async () => {
+      const { data, error } = await supabase.from('orders')
+        .select('id,subtotal,discount,delivery_fee,total,payment_method,address,phone,status,created_at,is_for_someone_else,recipient_name,recipient_phone,order_items(product_id,variant_label,quantity,price)')
+        .eq('user_id', userId).order('created_at', { ascending: false }).limit(30).abortSignal(controller.signal);
+      if (error || !data || controller.signal.aborted) return;
+      const orders = data.map((row: HistoryRow): Order => ({
+        id: row.id,
+        items: (row.order_items ?? []).flatMap((item) => item.product_id ? [{
+          productId: item.product_id, quantity: item.quantity, variantIndex: -1,
+          variantLabel: item.variant_label ?? undefined, unitPrice: item.price,
+        }] : []),
+        subtotal: row.subtotal,
+        discount: row.discount ?? 0,
+        deliveryFee: row.delivery_fee ?? 0,
+        total: row.total,
+        paymentMethod: row.payment_method,
+        address: row.address,
+        phone: row.phone,
+        status: row.status ?? 0,
+        timestamp: Date.parse(row.created_at),
+        isForSomeoneElse: row.is_for_someone_else ?? false,
+        recipientName: row.recipient_name ?? undefined,
+        recipientPhone: row.recipient_phone ?? undefined,
+      }));
+      dispatch({ type: 'LOAD_ORDER_HISTORY', userId, orders });
+    })();
+    return () => controller.abort();
+  }, [state.userId]);
 
   // Persist store state to localStorage
   useEffect(() => {
-    if (!mounted) return;
+    if (!mounted || !preferencesReady.current) return;
     try {
       localStorage.setItem(
         'sriAmmanStore',
         JSON.stringify({
           cart: state.cart,
           wishlist: state.wishlist,
-          orders: state.orders,
           lang: state.lang,
-          isLoggedIn: state.isLoggedIn,
-          loginPhone: state.loginPhone,
-          userName: state.userName,
-          userDob: state.userDob,
-          location: state.location,
-          sessionExpiresAt: state.sessionExpiresAt,
         })
       );
     } catch (e) {
       // ignore
     }
-  }, [state.cart, state.wishlist, state.orders, state.lang, state.isLoggedIn, state.loginPhone, state.userName, state.userDob, state.location, state.sessionExpiresAt, mounted]);
+  }, [state.cart, state.wishlist, state.lang, mounted]);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -606,90 +685,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [state.lang]);
 
-  // Live Supabase Catalog & Real-Time Orders Sync
-  useEffect(() => {
-    let isSubscribed = true;
-
-    async function fetchLiveCatalog() {
-      try {
-        // 1. Query Next.js Edge/ISR cached catalog endpoint
-        const res = await fetch('/api/catalog');
-        if (res.ok) {
-          const json = await res.json();
-          if (json.catalog && Array.isArray(json.catalog) && json.catalog.length > 0 && isSubscribed) {
-            const fallbackOrder = new Map(products.map((p, idx) => [p.id, idx]));
-            const sortedCatalog = [...json.catalog].sort((a, b) => {
-              const ordA = fallbackOrder.has(a.id) ? (fallbackOrder.get(a.id) as number) : 999;
-              const ordB = fallbackOrder.has(b.id) ? (fallbackOrder.get(b.id) as number) : 999;
-              return ordA - ordB;
-            });
-            dispatch({ type: 'SET_CATALOG', products: sortedCatalog });
-            return;
-          }
-        }
-
-        // 2. Fallback to direct PostgREST catalog fetch if API route is unavailable
-        const { data, error } = await supabase
-          .from('products')
-          .select('id, name_en, name_ta, category_id, image, in_stock, product_variants(label, price, mrp, stock_qty)')
-          .limit(200);
-
-        if (!error && data && data.length > 0 && isSubscribed) {
-          const liveProducts: Product[] = data.map((row: any) => ({
-            id: row.id,
-            nameEn: row.name_en,
-            nameTa: row.name_ta,
-            category: row.category_id,
-            image: row.image,
-            inStock: Boolean(row.in_stock),
-            badge: row.badge || undefined,
-            badgeTa: row.badge_ta || undefined,
-            variants:
-              Array.isArray(row.product_variants) && row.product_variants.length > 0
-                ? row.product_variants.map((v: any) => ({
-                    label: v.label,
-                    price: Number(v.price),
-                    mrp: Number(v.mrp),
-                    stock_qty: typeof v.stock_qty === 'number' ? v.stock_qty : undefined,
-                  }))
-                : Array.isArray(row.variants) && row.variants.length > 0
-                ? row.variants
-                : [{ label: '1 pack', price: 50, mrp: 60 }],
-          }));
-          const fallbackOrder = new Map(products.map((p, idx) => [p.id, idx]));
-          liveProducts.sort((a, b) => {
-            const ordA = fallbackOrder.has(a.id) ? (fallbackOrder.get(a.id) as number) : 999;
-            const ordB = fallbackOrder.has(b.id) ? (fallbackOrder.get(b.id) as number) : 999;
-            return ordA - ordB;
-          });
-          dispatch({ type: 'SET_CATALOG', products: liveProducts });
-        }
-      } catch {
-        // Fallback gracefully to default local products
+  const catalogRead = useRef<AbortController | null>(null);
+  const refreshCatalog = useCallback(async () => {
+    catalogRead.current?.abort();
+    const controller = new AbortController();
+    catalogRead.current = controller;
+    try {
+      const response = await fetch('/api/catalog', { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) });
+      if (!response.ok) throw new Error('Catalog unavailable');
+      const { catalog, categories, acceptingOrders } = await response.json();
+      if (!Array.isArray(catalog) || !Array.isArray(categories) || typeof acceptingOrders !== 'boolean') throw new Error('Invalid catalog');
+      if (!controller.signal.aborted) {
+        dispatch({ type: 'SET_CATALOG', products: catalog, categories, status: acceptingOrders ? 'available' : 'closed' });
       }
+    } catch {
+      if (!controller.signal.aborted) dispatch({ type: 'SET_CATALOG', status: 'unavailable' });
     }
-
-    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-      const handle = (window as any).requestIdleCallback(() => {
-        fetchLiveCatalog();
-      }, { timeout: 3000 });
-      return () => {
-        isSubscribed = false;
-        if ((window as any).cancelIdleCallback) (window as any).cancelIdleCallback(handle);
-      };
-    } else {
-      const timer = setTimeout(() => {
-        fetchLiveCatalog();
-      }, 1500);
-      return () => {
-        isSubscribed = false;
-        clearTimeout(timer);
-      };
-    }
-  }, []);
+  }, [dispatch]);
+  useVisibleRefresh(refreshCatalog);
+  useEffect(() => {
+    void refreshCatalog();
+    return () => catalogRead.current?.abort();
+  }, [refreshCatalog]);
 
   const getProduct = useCallback(
-    (id: string) => (state.catalog || products).find((p) => p.id === id) || products.find((p) => p.id === id),
+    (id: string) => state.catalog.find((p) => p.id === id),
     [state.catalog]
   );
 
@@ -697,9 +717,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const getCartSubtotal = useCallback(() => {
     return state.cart.reduce((sum, item) => {
-      const product = (state.catalog || products).find((p) => p.id === item.productId) || products.find((p) => p.id === item.productId);
+      const product = state.catalog.find((p) => p.id === item.productId);
       if (!product) return sum;
-      const variant = product.variants[item.variantIndex];
+      const variant = resolveVariant(product.variants, item);
       if (!variant) return sum;
       return sum + variant.price * item.quantity;
     }, 0);
@@ -707,9 +727,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const getCartMrpTotal = useCallback(() => {
     return state.cart.reduce((sum, item) => {
-      const product = (state.catalog || products).find((p) => p.id === item.productId) || products.find((p) => p.id === item.productId);
+      const product = state.catalog.find((p) => p.id === item.productId);
       if (!product) return sum;
-      const variant = product.variants[item.variantIndex];
+      const variant = resolveVariant(product.variants, item);
       if (!variant) return sum;
       return sum + variant.mrp * item.quantity;
     }, 0);
@@ -730,11 +750,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [state.cart.length, getCartSubtotal, getDeliveryFee, activeCouponDiscount]);
 
   const getItemQuantity = useCallback(
-    (productId: string, variantIndex: number) => {
-      const item = state.cart.find((i) => i.productId === productId && i.variantIndex === variantIndex);
+    (productId: string, variantIndex: number, provided?: Product['variants'][number]) => {
+      const variant = provided ?? state.catalog.find((product) => product.id === productId)?.variants[variantIndex];
+      const selection = variantSelection(variantIndex, variant);
+      const item = state.cart.find((i) => i.productId === productId && sameVariant(i, selection));
       return item ? item.quantity : 0;
     },
-    [state.cart]
+    [state.cart, state.catalog]
   );
 
   const showToast = useCallback(
@@ -751,7 +773,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (productId: string) => {
       const exists = state.wishlist.includes(productId);
       dispatch({ type: 'TOGGLE_WISHLIST', productId });
-      const p = products.find((prod) => prod.id === productId);
+      const p = state.catalog.find((prod) => prod.id === productId);
       const name = p ? (state.lang === 'ta' ? p.nameTa : p.nameEn) : 'Item';
       if (exists) {
         showToast(state.lang === 'ta' ? `${name} விருப்பப்பட்டியலில் இருந்து நீக்கப்பட்டது` : `${name} removed from wishlist`);
@@ -769,6 +791,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ...addr,
       };
 
+      if (state.userId) {
+        const { data, error } = await supabase.from('addresses')
+          .insert({ ...addressValues(newAddr), user_id: state.userId, phone: state.loginPhone || null })
+          .select('id').single();
+        if (error || !data || currentUserId.current !== state.userId) throw new Error('Could not save this address');
+        newAddr.id = String(data.id);
+      }
       dispatch({ type: 'ADD_ADDRESS', address: newAddr });
 
       // Update location immediately to this address
@@ -786,117 +815,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         },
       });
 
-      // Update localStorage
-      const currentPhone = state.loginPhone || 'guest';
-      const existing = state.savedAddresses.filter((a) => a.id !== newAddr.id);
-      if (newAddr.isDefault) {
-        existing.forEach((a) => {
-          a.isDefault = false;
-        });
-      }
-      const updated = [newAddr, ...existing];
-      try {
-        localStorage.setItem(`sas_addresses_${currentPhone}`, JSON.stringify(updated));
-      } catch {}
-
-      // Sync to Supabase
-      if (state.loginPhone) {
-        try {
-          await supabase.from('addresses').insert({
-            phone: state.loginPhone,
-            tag: newAddr.tag,
-            custom_label: newAddr.customLabel || null,
-            house_no: newAddr.houseNo,
-            street: newAddr.street,
-            area: newAddr.area,
-            landmark: newAddr.landmark || null,
-            city: newAddr.city || 'Madurai',
-            pincode: newAddr.pincode,
-            lat: newAddr.lat,
-            lng: newAddr.lng,
-            distance_km: newAddr.distanceKm,
-            is_default: newAddr.isDefault,
-            is_for_someone_else: !!newAddr.isForSomeoneElse,
-            recipient_name: newAddr.recipientName || null,
-            recipient_phone: newAddr.recipientPhone || null,
-          });
-        } catch (err) {
-          console.warn('Supabase address insert failed:', err);
-        }
-      }
-
       return newAddr;
     },
-    [state.loginPhone, state.savedAddresses]
+    [state.userId, state.loginPhone]
   );
 
-  const updateAddress = useCallback(
-    async (addr: SavedAddress): Promise<SavedAddress> => {
-      dispatch({ type: 'UPDATE_ADDRESS', address: addr });
+  const updateAddress = useCallback(async (addr: SavedAddress): Promise<SavedAddress> => {
+    if (state.userId) {
+      const { data, error } = await supabase.from('addresses').update(addressValues(addr))
+        .eq('user_id', state.userId).eq('id', addr.id).select('id').maybeSingle();
+      if (error || !data || currentUserId.current !== state.userId) throw new Error('Could not update this address');
+    }
+    dispatch({ type: 'UPDATE_ADDRESS', address: addr });
+    return addr;
+  }, [state.userId]);
 
-      const currentPhone = state.loginPhone || 'guest';
-      const updated = state.savedAddresses.map((a) => (a.id === addr.id ? addr : a));
-      if (addr.isDefault) {
-        updated.forEach((a) => {
-          if (a.id !== addr.id) a.isDefault = false;
-        });
-      }
-      try {
-        localStorage.setItem(`sas_addresses_${currentPhone}`, JSON.stringify(updated));
-      } catch {}
-
-      if (state.loginPhone) {
-        try {
-          await supabase
-            .from('addresses')
-            .update({
-              tag: addr.tag,
-              custom_label: addr.customLabel || null,
-              house_no: addr.houseNo,
-              street: addr.street,
-              area: addr.area,
-              landmark: addr.landmark || null,
-              city: addr.city || 'Madurai',
-              pincode: addr.pincode,
-              lat: addr.lat,
-              lng: addr.lng,
-              distance_km: addr.distanceKm,
-              is_default: addr.isDefault,
-              is_for_someone_else: !!addr.isForSomeoneElse,
-              recipient_name: addr.recipientName || null,
-              recipient_phone: addr.recipientPhone || null,
-            })
-            .eq('id', addr.id);
-        } catch (err) {
-          console.warn('Supabase address update failed:', err);
-        }
-      }
-
-      return addr;
-    },
-    [state.loginPhone, state.savedAddresses]
-  );
-
-  const deleteAddress = useCallback(
-    async (id: string): Promise<void> => {
-      dispatch({ type: 'DELETE_ADDRESS', id });
-
-      const currentPhone = state.loginPhone || 'guest';
-      const updated = state.savedAddresses.filter((a) => a.id !== id);
-      try {
-        localStorage.setItem(`sas_addresses_${currentPhone}`, JSON.stringify(updated));
-      } catch {}
-
-      if (state.loginPhone) {
-        try {
-          await supabase.from('addresses').delete().eq('id', id);
-        } catch (err) {
-          console.warn('Supabase address delete failed:', err);
-        }
-      }
-    },
-    [state.loginPhone, state.savedAddresses]
-  );
+  const deleteAddress = useCallback(async (id: string): Promise<void> => {
+    if (state.userId) {
+      const { data, error } = await supabase.from('addresses').delete()
+        .eq('user_id', state.userId).eq('id', id).select('id').maybeSingle();
+      if (error || !data || currentUserId.current !== state.userId) throw new Error('Could not delete this address');
+    }
+    dispatch({ type: 'DELETE_ADDRESS', id });
+  }, [state.userId]);
 
   const selectAddress = useCallback(
     (id: string) => {
@@ -909,7 +850,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     <StoreContext.Provider
       value={{
         state,
-        dispatch,
+        dispatch: navigateOrDispatch,
         getProduct,
         getCartItemCount,
         getCartSubtotal,

@@ -117,7 +117,7 @@ const INITIAL_ZONES: DeliveryZone[] = [
 const INITIAL_SLOTS: DeliverySlot[] = [
   {
     id: 'slot-express',
-    label: '⚡ Express Priority Dispatch',
+    label: 'Express Priority Dispatch',
     timeWindow: '15 - 30 Minutes',
     maxCapacity: 40,
     currentBookings: 18,

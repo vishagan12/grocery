@@ -31,6 +31,7 @@ import {
   Tag,
   Image as ImageIcon,
   BarChart3,
+  ArrowUpRight,
 } from 'lucide-react';
 import { Avatar } from '../ui/Miscellaneous';
 
@@ -91,8 +92,11 @@ export const AdminLayoutShell: React.FC<AdminLayoutShellProps> = ({
 
   // Restore collapsed preference on desktop
   useEffect(() => {
-    const saved = localStorage.getItem('sas_admin_sidebar_collapsed');
-    if (saved === 'true') setIsCollapsed(true);
+    const timer = window.setTimeout(() => {
+      const saved = localStorage.getItem('sas_admin_sidebar_collapsed');
+      if (saved === 'true') setIsCollapsed(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   const toggleCollapsed = () => {
@@ -309,7 +313,7 @@ export const AdminLayoutShell: React.FC<AdminLayoutShellProps> = ({
                               {item.icon}
                               <span>{item.label}</span>
                             </div>
-                            <span className="text-[10px] text-[#97F5CC]">↗</span>
+                            <ArrowUpRight aria-hidden="true" className="h-3 w-3 text-[#97F5CC]" />
                           </a>
                         );
                       }
@@ -442,7 +446,7 @@ export const AdminLayoutShell: React.FC<AdminLayoutShellProps> = ({
                           {item.icon}
                           {!isCollapsed && <span>{item.label}</span>}
                         </div>
-                        {!isCollapsed && <span className="text-[10px] text-[#97F5CC]">↗</span>}
+                        {!isCollapsed && <ArrowUpRight aria-hidden="true" className="h-3 w-3 text-[#97F5CC]" />}
                       </a>
                     );
                   }

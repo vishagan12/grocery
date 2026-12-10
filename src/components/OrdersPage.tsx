@@ -3,7 +3,8 @@
 import React, { useState } from 'react';
 import { useStore } from '@/context/StoreContext';
 import { t } from '@/data/translations';
-import { products } from '@/data/products';
+import { receiptCoupon } from '@/lib/orderPresentation';
+import { LegacyOrderTracking } from '@/components/LegacyOrderTracking';
 import {
   Package,
   Bike,
@@ -126,6 +127,7 @@ export default function OrdersPage() {
     };
   }, [activeOrder, dispatch]);
 
+  const coupon = activeOrder ? receiptCoupon(activeOrder.subtotal, activeOrder.deliveryFee, activeOrder.total) : 0;
   if (!activeOrder) {
     return (
       <section className="py-16 md:py-24 bg-brand-cream min-h-[80vh] flex flex-col items-center justify-center px-4 w-full box-border">
@@ -144,11 +146,12 @@ export default function OrdersPage() {
           <button
             type="button"
             onClick={() => dispatch({ type: 'SET_PAGE', page: 'products' })}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-brand-primary hover:bg-brand-highlight text-white px-8 py-3.5 rounded-2xl font-black text-sm shadow-md shadow-emerald-700/20 active:scale-98 transition-all"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-brand-deep hover:bg-brand-forest text-white px-8 py-3.5 rounded-2xl font-black text-sm shadow-md shadow-emerald-700/20 active:scale-98 transition-all"
           >
             <ShoppingBag className="w-4 h-4" />
             <span>{t('shopNow', lang)}</span>
           </button>
+          <LegacyOrderTracking />
         </div>
       </section>
     );
@@ -364,7 +367,7 @@ export default function OrdersPage() {
 
             <a
               href={`https://wa.me/91${activeOrder.recipientPhone.replace(/\D/g, '').slice(-10)}?text=${encodeURIComponent(
-                `Hi ${activeOrder.recipientName || 'there'}, I've ordered groceries for you from Sri Amman Supermarket (Order ${activeOrder.id} • ${activeOrder.paymentMethod === 'upi' ? 'Already Paid Online' : 'Cash on Delivery: ₹' + activeOrder.total}). It will arrive shortly at your doorstep!`
+                `Hi ${activeOrder.recipientName || 'there'}, I've ordered groceries for you from Sri Amman Supermarket (Order ${activeOrder.id} • ${activeOrder.paymentMethod === 'upi' ? 'UPI preferred' : 'Cash on Delivery: ₹' + activeOrder.total}). It will arrive shortly at your doorstep!`
               )}`}
               target="_blank"
               rel="noopener noreferrer"
@@ -533,9 +536,9 @@ export default function OrdersPage() {
                         <div
                           className={`w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center text-xs font-black transition-all duration-300 ${
                             isCompleted
-                              ? 'bg-brand-primary text-white shadow-md shadow-brand-primary/25'
+                              ? 'bg-brand-deep text-white shadow-md shadow-brand-primary/25'
                               : isActive
-                              ? 'bg-brand-primary text-white ring-4 ring-apple/30 scale-105 shadow-lg shadow-brand-primary/30'
+                              ? 'bg-brand-deep text-white ring-4 ring-apple/30 scale-105 shadow-lg shadow-brand-primary/30'
                               : 'bg-slate-100 text-slate-400 border border-slate-200'
                           }`}
                         >
@@ -636,7 +639,7 @@ export default function OrdersPage() {
                 <div className="flex items-center gap-2.5 shrink-0">
                   <a
                     href="tel:+919876543210"
-                    className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 bg-brand-primary hover:bg-brand-highlight text-white px-5 py-3 rounded-2xl font-black text-xs transition-all shadow-md shadow-emerald-700/20 active:scale-98"
+                    className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 bg-brand-deep hover:bg-brand-forest text-white px-5 py-3 rounded-2xl font-black text-xs transition-all shadow-md shadow-emerald-700/20 active:scale-98"
                   >
                     <Phone className="w-4 h-4" />
                     <span>{t('callStore', lang)}</span>
@@ -714,27 +717,22 @@ export default function OrdersPage() {
 
                 <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1 hide-scrollbar">
                   {activeOrder.items.map((item) => {
-                    const catalogList = state.catalog && state.catalog.length > 0 ? state.catalog : products;
-                    const product = catalogList.find((p) => p.id === item.productId) || products.find((p) => p.id === item.productId);
-                    if (!product) return null;
-                    const variant = product.variants[item.variantIndex] || product.variants[0];
-                    if (!variant) return null;
-
+                    const product = state.catalog.find((entry) => entry.id === item.productId);
                     return (
                       <div
-                        key={`${item.productId}-${item.variantIndex}`}
+                        key={`${item.productId}-${item.variantLabel ?? item.variantIndex}`}
                         className="flex justify-between items-start text-xs gap-3 font-sans"
                       >
                         <div className="flex-1 min-w-0">
                           <p className="font-bold text-slate-900 leading-snug break-words">
-                            {lang === 'ta' ? product.nameTa : product.nameEn}
+                            {(lang === 'ta' ? product?.nameTa : product?.nameEn) || item.productId}
                           </p>
                           <p className="text-[11px] text-slate-500 font-mono mt-0.5">
-                            {variant.label} × {item.quantity} @ ₹{variant.price}
+                            {item.variantLabel ?? 'Pack'} × {item.quantity} {item.unitPrice != null && `@ ₹${item.unitPrice}`}
                           </p>
                         </div>
                         <span className="font-extrabold text-slate-900 shrink-0 font-mono">
-                          ₹{variant.price * item.quantity}
+                          {item.unitPrice != null ? `₹${item.unitPrice * item.quantity}` : '—'}
                         </span>
                       </div>
                     );
@@ -748,10 +746,10 @@ export default function OrdersPage() {
                   <span>{t('itemTotal', lang)}</span>
                   <span className="font-mono font-semibold">₹{activeOrder.subtotal}</span>
                 </div>
-                {activeOrder.discount > 0 && (
+                {coupon > 0 && (
                   <div className="flex justify-between text-emerald-700 font-bold">
-                    <span>{t('productDiscount', lang)}</span>
-                    <span className="font-mono">-₹{activeOrder.discount}</span>
+                    <span>{lang === 'ta' ? 'கூப்பன் தள்ளுபடி' : 'Coupon discount'}</span>
+                    <span className="font-mono">-₹{coupon}</span>
                   </div>
                 )}
                 <div className="flex justify-between text-slate-600">
@@ -787,7 +785,7 @@ export default function OrdersPage() {
                 <button
                   type="button"
                   onClick={printReceipt}
-                  className="w-full bg-brand-primary hover:bg-brand-highlight text-white py-3 px-4 rounded-2xl font-black text-xs transition-all flex items-center justify-center gap-2 shadow-md shadow-brand-primary/25 active:scale-98 font-sans"
+                  className="w-full bg-brand-deep hover:bg-brand-forest text-white py-3 px-4 rounded-2xl font-black text-xs transition-all flex items-center justify-center gap-2 shadow-md shadow-brand-primary/25 active:scale-98 font-sans"
                 >
                   <Printer className="w-4 h-4 text-white" />
                   <span>{lang === 'ta' ? 'ரசீதை பிரிண்ட் செய்' : 'Print Thermal Receipt'}</span>
@@ -839,21 +837,18 @@ export default function OrdersPage() {
               {/* Items */}
               <div className="space-y-2 py-2 border-b border-dashed border-slate-200">
                 {activeOrder.items.map((item) => {
-                  const catalogList = state.catalog && state.catalog.length > 0 ? state.catalog : products;
-                  const product = catalogList.find((p) => p.id === item.productId) || products.find((p) => p.id === item.productId);
-                  if (!product) return null;
-                  const variant = product.variants[item.variantIndex] || product.variants[0];
+                  const product = state.catalog.find((entry) => entry.id === item.productId);
                   return (
-                    <div key={`${item.productId}-${item.variantIndex}`} className="flex justify-between text-xs font-sans">
+                    <div key={`${item.productId}-${item.variantLabel ?? item.variantIndex}`} className="flex justify-between text-xs font-sans">
                       <div className="flex-1 min-w-0 pr-2">
                         <p className="font-bold text-slate-800 break-words">
-                          {lang === 'ta' ? product.nameTa : product.nameEn}
+                          {(lang === 'ta' ? product?.nameTa : product?.nameEn) || item.productId}
                         </p>
                         <p className="text-[10px] text-slate-400">
-                          {variant.label} × {item.quantity}
+                          {item.variantLabel ?? 'Pack'} × {item.quantity}
                         </p>
                       </div>
-                      <span className="font-bold font-mono">₹{variant.price * item.quantity}</span>
+                      <span className="font-bold font-mono">{item.unitPrice != null ? `₹${item.unitPrice * item.quantity}` : '—'}</span>
                     </div>
                   );
                 })}
@@ -865,10 +860,10 @@ export default function OrdersPage() {
                   <span>{t('itemTotal', lang)}</span>
                   <span className="font-mono">₹{activeOrder.subtotal}</span>
                 </div>
-                {activeOrder.discount > 0 && (
+                {coupon > 0 && (
                   <div className="flex justify-between text-emerald-700 font-bold">
-                    <span>{t('productDiscount', lang)}</span>
-                    <span className="font-mono">-₹{activeOrder.discount}</span>
+                    <span>{lang === 'ta' ? 'கூப்பன் தள்ளுபடி' : 'Coupon discount'}</span>
+                    <span className="font-mono">-₹{coupon}</span>
                   </div>
                 )}
                 <div className="flex justify-between text-slate-600">
@@ -889,7 +884,7 @@ export default function OrdersPage() {
               <button
                 type="button"
                 onClick={printReceipt}
-                className="flex-1 bg-brand-primary hover:bg-brand-highlight text-white py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm shadow-brand-primary/20 active:scale-98"
+                className="flex-1 bg-brand-deep hover:bg-brand-forest text-white py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm shadow-brand-primary/20 active:scale-98"
               >
                 <Printer className="w-4 h-4 text-white" />
                 <span>{lang === 'ta' ? 'பிரிண்ட் செய்' : 'Print Receipt'}</span>

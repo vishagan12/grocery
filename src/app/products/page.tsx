@@ -1,15 +1,7 @@
-'use client';
-
-import React, { useEffect } from 'react';
-import { useStore } from '@/context/StoreContext';
 import StorefrontView from '@/components/StorefrontView';
 
-export default function ProductsRoute() {
-  const { dispatch } = useStore();
+export const metadata = { alternates: { canonical: '/products' } };
 
-  useEffect(() => {
-    dispatch({ type: 'SET_PAGE', page: 'products' });
-  }, [dispatch]);
-
+export default function Page() {
   return <StorefrontView initialPage="products" />;
 }

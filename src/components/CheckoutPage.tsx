@@ -4,17 +4,19 @@ import { getCouponDiscount } from '@/lib/brand';
 import React, { useState, useEffect, useRef } from 'react';
 import { useStore, SavedAddress } from '@/context/StoreContext';
 import { t } from '@/data/translations';
-import { products } from '@/data/products';
+import { resolveVariant } from '@/lib/cartVariant';
+import { checkoutFingerprint, readCheckoutAttempt, type CheckoutAttempt } from '@/lib/checkoutAttempt';
+import type { CartItem } from '@/context/StoreContext';
 import { supabase } from '@/lib/supabase';
 import { calculateDistanceKm, isWithinDeliveryRadius, SHOP_MAPS_URL } from '@/lib/geofence';
-import OtpInput from '@/components/OtpInput';
+import dynamic from 'next/dynamic';
+const LoginModal = dynamic(() => import('./LoginModal'), { ssr: false });
 import GpsDeniedModal from '@/components/GpsDeniedModal';
 import { PlaceSuggestion } from '@/app/api/places/route';
 import { trackPurchase } from '@/lib/metaPixel';
 import {
   IconCart,
   IconCheckCircle,
-  IconCreditCard,
   IconHome,
   IconTruck,
 } from '@/components/Icons';
@@ -60,15 +62,14 @@ export default function CheckoutPage() {
   const lang = state.lang;
 
   // Phone / Profile Information
-  const [phone, setPhone] = useState(state.loginPhone || '');
-  const [otpSent, setOtpSent] = useState(false);
-  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '']);
-  const [phoneVerified, setPhoneVerified] = useState(Boolean(state.isLoggedIn || state.loginPhone));
+  const phone = state.loginPhone || '';
+  const phoneVerified = state.isLoggedIn && Boolean(phone);
+  const [loginOpen, setLoginOpen] = useState(false);
 
   // Address UI State
   const [showAddForm, setShowAddForm] = useState(false);
   const [deliverySlot, setDeliverySlot] = useState('express');
-  const [paymentMethod, setPaymentMethod] = useState('upi');
+  const paymentMethod = 'cod';
 
   // New Address Form Fields (ZERO pre-filled garbage strings)
   const [houseNo, setHouseNo] = useState('');
@@ -93,8 +94,6 @@ export default function CheckoutPage() {
   // Refs for element focusing & aborting stale network requests
   const searchInputRef = useRef<HTMLInputElement>(null);
   const houseNoInputRef = useRef<HTMLInputElement>(null);
-  const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
 
   // Places Autocomplete Search State
   const [placeQuery, setPlaceQuery] = useState('');
@@ -102,9 +101,17 @@ export default function CheckoutPage() {
   const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
   const [isDetectingGps, setIsDetectingGps] = useState(false);
   const [isSavingAddress, setIsSavingAddress] = useState(false);
-  const orderAttempt = useRef<{ payload: string; key: string } | null>(null);
+  const orderAttempt = useRef<CheckoutAttempt | null>(null);
+  const checkoutLifetime = useRef<AbortController | null>(null);
+  const attemptStorageKey = state.userId ? 'sas_checkout_attempt:' + state.userId : null;
+  useEffect(() => {
+    const controller = new AbortController();
+    checkoutLifetime.current = controller;
+    return () => controller.abort();
+  }, []);
   const orderSubmitting = useRef(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
+  const [orderError, setOrderError] = useState('');
 
   // Recipient / Multi-Recipient State ("Ordering for Someone Else")
   const [isForSomeoneElse, setIsForSomeoneElse] = useState(false);
@@ -116,13 +123,6 @@ export default function CheckoutPage() {
   const [orderOverrideEnabled, setOrderOverrideEnabled] = useState(false);
   const [overrideRecipientName, setOverrideRecipientName] = useState('');
   const [overrideRecipientPhone, setOverrideRecipientPhone] = useState('');
-
-  useEffect(() => {
-    if (state.loginPhone) {
-      setPhone(state.loginPhone);
-      setPhoneVerified(true);
-    }
-  }, [state.loginPhone]);
 
   // Selected saved address from store
   const activeSavedAddress =
@@ -143,55 +143,41 @@ export default function CheckoutPage() {
     ? isWithinDeliveryRadius(formDistanceKm)
     : false;
 
-  // 150ms Debounced Places Autocomplete with AbortController
+  function updatePlaceQuery(query: string) {
+    setPlaceQuery(query);
+    setSuggestions([]);
+    setShowSuggestions(false);
+    setIsSearchingPlaces(false);
+  }
+
   useEffect(() => {
     const cleanQ = placeQuery.trim();
-    if (cleanQ.length < 2) {
-      setSuggestions([]);
-      setIsSearchingPlaces(false);
-      setShowSuggestions(false);
-      return;
-    }
-
-    if (searchTimeoutRef.current) {
-      clearTimeout(searchTimeoutRef.current);
-    }
-
-    searchTimeoutRef.current = setTimeout(async () => {
-      // Abort previous in-flight request if any
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
-      abortControllerRef.current = new AbortController();
-
+    if (cleanQ.length < 2) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
       setIsSearchingPlaces(true);
       try {
-        const res = await fetch(
-          `/api/places?q=${encodeURIComponent(cleanQ)}&shopLat=${state.shopCoords.lat}&shopLng=${state.shopCoords.lng}`,
-          { signal: abortControllerRef.current.signal }
-        );
-        const data = await res.json();
-        if (data && Array.isArray(data.suggestions)) {
-          setSuggestions(data.suggestions);
-          setShowSuggestions(true);
-        } else {
-          setSuggestions([]);
-          setShowSuggestions(false);
-        }
-      } catch (err: any) {
-        if (err.name !== 'AbortError') {
+        const params = new URLSearchParams({
+          q: cleanQ, shopLat: String(state.shopCoords.lat), shopLng: String(state.shopCoords.lng),
+        });
+        const response = await fetch('/api/places?' + params.toString(), { signal: controller.signal });
+        const data = response.ok ? await response.json() : null;
+        if (controller.signal.aborted) return;
+        const results = Array.isArray(data?.suggestions) ? data.suggestions : [];
+        setSuggestions(results);
+        setShowSuggestions(results.length > 0);
+      } catch {
+        if (!controller.signal.aborted) {
           setSuggestions([]);
           setShowSuggestions(false);
         }
       } finally {
-        setIsSearchingPlaces(false);
+        if (!controller.signal.aborted) setIsSearchingPlaces(false);
       }
     }, 150);
-
     return () => {
-      if (searchTimeoutRef.current) {
-        clearTimeout(searchTimeoutRef.current);
-      }
+      window.clearTimeout(timer);
+      controller.abort();
     };
   }, [placeQuery, state.shopCoords.lat, state.shopCoords.lng]);
 
@@ -218,8 +204,8 @@ export default function CheckoutPage() {
             handleSelectSuggestion(first);
             showToast(
               lang === 'ta'
-                ? `இருப்பிடம் கண்டறியப்பட்டது (${first.distanceKm} கி.மீ)`
-                : `Location detected (${first.distanceKm} km from store)`
+                ? `இருப்பிடம் கண்டறியப்பட்டது (${first.distanceKm.toFixed(2)} கி.மீ)`
+                : `Location detected (${first.distanceKm.toFixed(2)} km from store)`
             );
           } else {
             const dist = calculateDistanceKm(state.shopCoords.lat, state.shopCoords.lng, lat, lng);
@@ -269,7 +255,7 @@ export default function CheckoutPage() {
       setTimeout(() => setHighlightHouseNo(false), 2500);
     }
 
-    setPlaceQuery(suggestion.fullAddress);
+    updatePlaceQuery(suggestion.fullAddress);
     setSuggestions([]);
     setShowSuggestions(false);
     setAutoFilled(true);
@@ -344,7 +330,7 @@ export default function CheckoutPage() {
       setArea('');
       setPincode('');
       setLandmark('');
-      setPlaceQuery('');
+      updatePlaceQuery('');
       setFormDistanceCalculated(false);
       setAutoFilled(false);
       setIsForSomeoneElse(false);
@@ -358,27 +344,11 @@ export default function CheckoutPage() {
     }
   };
 
-  // OTP handlers for phone verification
-  const handleSendOtp = () => {
-    if (phone.replace(/\D/g, '').length >= 10) {
-      setOtpSent(true);
-    }
-  };
-
-  const handleVerifyOtp = () => {
-    const code = otpDigits.join('');
-    if (code.length === 4) {
-      setPhoneVerified(true);
-      const formatted = `+91-${phone.replace(/\D/g, '').slice(-10)}`;
-      dispatch({ type: 'SET_LOGIN', phone: formatted, loggedIn: true });
-      showToast(lang === 'ta' ? 'தொலைபேசி சரிபார்க்கப்பட்டது' : 'Phone verified successfully');
-    }
-  };
-
   // Place Order handler with 3km enforcement and Supabase persistence
   const handlePlaceOrder = async () => {
     if (orderSubmitting.current) return;
-    if (!phoneVerified) {
+    setOrderError('');
+    if (!phoneVerified || !attemptStorageKey) {
       showToast(lang === 'ta' ? 'தயவுசெய்து உங்கள் மொபைல் எண்ணை சரிபார்க்கவும்' : 'Please verify your phone number');
       return;
     }
@@ -461,17 +431,21 @@ export default function CheckoutPage() {
     const targetLat = activeSavedAddress ? activeSavedAddress.lat : formLat;
     const targetLng = activeSavedAddress ? activeSavedAddress.lng : formLng;
 
-    const orderItems = state.cart.map((item) => {
-      const product =
-        (state.catalog || products).find((p) => p.id === item.productId) ||
-        products.find((p) => p.id === item.productId);
-      const variant = product?.variants[item.variantIndex];
-      return {
-        productId: item.productId,
-        variantLabel: variant?.label || '1 pack',
-        quantity: item.quantity,
-      };
+    const lifetime = checkoutLifetime.current;
+    if (!lifetime || lifetime.signal.aborted) return;
+    const cartLines = state.cart.map((item) => {
+      const product = state.catalog.find((entry) => entry.id === item.productId);
+      const variant = product && resolveVariant(product.variants, item);
+      return product?.inStock && variant ? { item, variant } : null;
     });
+    if (state.catalogStatus !== 'available' || cartLines.some((line) => line === null)) {
+      setOrderError('The store or a selected pack is unavailable. Review your cart before ordering.');
+      return;
+    }
+    const validLines = cartLines.filter((line) => line !== null);
+    const orderItems = validLines.map(({ item, variant }) => ({
+      productId: item.productId, variantId: variant.id, variantLabel: variant.label, quantity: item.quantity,
+    }));
 
     const payload = {
       phone: rawPhone,
@@ -487,41 +461,70 @@ export default function CheckoutPage() {
       recipientName: orderRecipientName || undefined,
       recipientPhone: orderRecipientPhone ? orderRecipientPhone.replace(/\D/g, '').slice(-10) : undefined,
     };
-    const fingerprint = JSON.stringify(payload);
-    if (orderAttempt.current?.payload !== fingerprint) {
-      orderAttempt.current = { payload: fingerprint, key: crypto.randomUUID() };
-    }
     orderSubmitting.current = true;
     setIsSubmittingOrder(true);
     let data;
     try {
+      const fingerprint = await checkoutFingerprint(payload);
+      let stored: CheckoutAttempt | null = null;
+      try { stored = readCheckoutAttempt(sessionStorage.getItem(attemptStorageKey)); } catch {}
+      const previous = orderAttempt.current ?? stored;
+      if (lifetime.signal.aborted) return;
+      if (previous && previous.fingerprint !== fingerprint) {
+        const lookup = await fetch('/api/orders?attempt=' + encodeURIComponent(previous.key), {
+          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(8000)]),
+        });
+        const result = lookup.ok ? await lookup.json() : null;
+        if (lifetime.signal.aborted) return;
+        if (result?.orderId) {
+          try { sessionStorage.removeItem(attemptStorageKey); } catch {}
+          orderAttempt.current = null;
+          dispatch({ type: 'SET_PAGE', page: 'orders' });
+        } else {
+          setOrderError('Your previous submission is unconfirmed. Retry with the original cart and delivery details, or contact the store before starting another order.');
+        }
+        return;
+      }
+      const attempt = previous ?? { fingerprint, key: crypto.randomUUID() };
+      orderAttempt.current = attempt;
+      try { sessionStorage.setItem(attemptStorageKey, JSON.stringify(attempt)); } catch {}
       const response = await fetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...payload, idempotencyKey: orderAttempt.current.key }),
+        body: JSON.stringify({ ...payload, expectedUserId: state.userId, idempotencyKey: attempt.key }),
+        signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15000)]),
       });
       data = await response.json();
+      if (lifetime.signal.aborted) return;
       if (!response.ok || !data?.orderId || !data.orderSecret || data.queuedForSync) {
-        showToast(lang === 'ta'
+        if ((!previous && response.status === 400) || data?.code === 'CART_UNAVAILABLE' || data?.code === 'ORDER_VALIDATION') {
+          orderAttempt.current = null;
+          try { sessionStorage.removeItem(attemptStorageKey); } catch {}
+        }
+        setOrderError(lang === 'ta'
           ? 'ஆர்டரை உறுதிப்படுத்த முடியவில்லை. கூடையைச் சரிபார்த்து மீண்டும் முயற்சிக்கவும்.'
           : data?.error || 'Order could not be confirmed. Please check your cart and retry.');
         return;
       }
     } catch {
-      showToast(lang === 'ta'
+      if (lifetime.signal.aborted) return;
+      setOrderError(lang === 'ta'
         ? 'ஆர்டரை உறுதிப்படுத்த முடியவில்லை. மீண்டும் முயற்சிக்கவும்.'
         : 'Order could not be confirmed. Please retry.');
       return;
     } finally {
       orderSubmitting.current = false;
-      setIsSubmittingOrder(false);
+      if (!lifetime.signal.aborted) setIsSubmittingOrder(false);
     }
     orderAttempt.current = null;
+    try { sessionStorage.removeItem(attemptStorageKey); } catch {}
 
     const placedOrder = {
       id: data.orderId,
       orderSecret: data.orderSecret,
-      items: [...state.cart],
+      items: Array.isArray(data.items)
+        ? data.items.map((item: CartItem) => ({ ...item, variantIndex: -1 }))
+        : validLines.map(({ item, variant }) => ({ ...item, variantLabel: variant.label, unitPrice: variant.price })),
       subtotal: data.subtotal,
       discount: data.discount,
       deliveryFee: data.deliveryFee,
@@ -536,10 +539,9 @@ export default function CheckoutPage() {
       recipientPhone: orderRecipientPhone ? orderRecipientPhone.replace(/\D/g, '').slice(-10) : undefined,
     };
 
-    dispatch({ type: 'ADD_ORDER', order: placedOrder });
+    dispatch({ type: 'ADD_ORDER', order: placedOrder, purchased: validLines.map(({ item }) => item), userId: state.userId });
     trackPurchase(placedOrder.id, placedOrder.total);
-    dispatch({ type: 'CLEAR_CART' });
-    dispatch({ type: 'SET_PAGE', page: 'orders' });
+    if (window.location.pathname === '/checkout') dispatch({ type: 'SET_PAGE', page: 'orders' });
     showToast(t('orderPlacedToast', lang));
   };
 
@@ -554,7 +556,7 @@ export default function CheckoutPage() {
         <button
           type="button"
           onClick={() => dispatch({ type: 'SET_PAGE', page: 'products' })}
-          className="bg-apple hover:bg-apple-hover text-white px-8 py-3.5 rounded-xl font-extrabold touch-target shadow-md transition-all text-sm active:scale-95"
+          className="bg-apple hover:bg-apple-hover text-brand-forest px-8 py-3.5 rounded-xl font-extrabold touch-target shadow-md transition-all text-sm active:scale-95"
         >
           {t('shopNow', lang)}
         </button>
@@ -619,55 +621,13 @@ export default function CheckoutPage() {
                         {lang === 'ta' ? 'மொபைல் எண் சரிபார்ப்பு' : 'Verify Mobile Number'}
                       </h3>
                       <p className="text-xs text-slate-500 break-words mt-0.5">
-                        {lang === 'ta' ? 'ஆர்டர் உறுதிப்படுத்தலுக்கு 4-இலக்க OTP பெறவும்' : 'Get 4-digit OTP for order confirmation'}
+                        {lang === 'ta' ? 'ஆர்டர் உறுதிப்படுத்தலுக்கு OTP பெறவும்' : 'Sign in to confirm your order'}
                       </p>
                     </div>
                   </div>
 
-                  {!otpSent ? (
-                    <div className="space-y-3 pt-1 w-full min-w-0">
-                      <div className="flex items-center border border-slate-300 rounded-xl overflow-hidden focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-500/10 transition-all w-full">
-                        <span className="bg-slate-100 px-3.5 py-2.5 text-xs font-bold text-slate-700 border-r border-slate-300 shrink-0">
-                          +91
-                        </span>
-                        <input
-                          type="tel"
-                          maxLength={10}
-                          placeholder="98765 43210"
-                          value={phone}
-                          onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))}
-                          className="flex-1 w-full min-w-0 px-3.5 py-2.5 text-sm font-semibold outline-none bg-white text-slate-900"
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleSendOtp}
-                        disabled={phone.replace(/\D/g, '').length < 10}
-                        className="w-full bg-apple hover:bg-apple-hover disabled:bg-slate-200 disabled:text-slate-400 text-white font-extrabold py-3 px-4 rounded-xl transition-all shadow-sm active:scale-98 text-xs sm:text-sm box-border"
-                      >
-                        {lang === 'ta' ? 'OTP அனுப்பவும்' : 'Send 4-Digit OTP'}
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="space-y-3 pt-1 w-full min-w-0">
-                      <p className="text-xs font-bold text-slate-700 text-center break-words">
-                        {lang === 'ta'
-                          ? `+91 ${phone} க்கு அனுப்பப்பட்ட 4-இலக்க OTP ஐ உள்ளிடவும்`
-                          : `Enter the 4-digit OTP sent to +91 ${phone}`}
-                      </p>
-                      <div className="w-full flex justify-center py-1">
-                        <OtpInput value={otpDigits} onChange={setOtpDigits} onComplete={handleVerifyOtp} />
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleVerifyOtp}
-                        disabled={otpDigits.join('').length < 4}
-                        className="w-full bg-apple hover:bg-apple-hover disabled:bg-slate-200 disabled:text-slate-400 text-white font-extrabold py-3 px-4 rounded-xl transition-all shadow-sm active:scale-98 text-xs sm:text-sm box-border"
-                      >
-                        {lang === 'ta' ? 'சரிபார்க்கவும்' : 'Verify & Continue'}
-                      </button>
-                    </div>
-                  )}
+                  <button type="button" className="btn btn-secondary" onClick={() => setLoginOpen(true)}>{lang === 'ta' ? 'உள்நுழைக' : 'Sign in with your phone'}</button>
+                  {loginOpen && <LoginModal onClose={() => setLoginOpen(false)} />}
                 </div>
               )}
 
@@ -756,7 +716,7 @@ export default function CheckoutPage() {
                                       : 'bg-rose-100 text-rose-700'
                                   }`}
                                 >
-                                  {within3km ? `${addr.distanceKm} km` : `${addr.distanceKm} km • Out of 3km`}
+                                  {within3km ? `${addr.distanceKm.toFixed(2)} km` : `${addr.distanceKm.toFixed(2)} km • Out of 3km`}
                                 </span>
                               </div>
 
@@ -795,9 +755,11 @@ export default function CheckoutPage() {
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  deleteAddress(addr.id);
+                                  void deleteAddress(addr.id).catch(() => {
+                                    showToast(lang === 'ta' ? 'முகவரியை நீக்க முடியவில்லை' : 'Could not remove this address');
+                                  });
                                 }}
-                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors shrink-0"
+                                className="p-1.5 text-slate-600 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors shrink-0"
                                 title={lang === 'ta' ? 'நீக்கு' : 'Delete'}
                                 aria-label="Delete address"
                               >
@@ -971,41 +933,56 @@ export default function CheckoutPage() {
                     </div>
 
                     {/* Live Google Maps / Area Search Autocomplete Input */}
-                    <div className="relative w-full min-w-0 z-50">
-                      <label className="text-xs font-bold text-slate-700 block mb-1">
+                    <div
+                      className="relative w-full min-w-0 z-50"
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape' && showSuggestions) {
+                          event.preventDefault();
+                          searchInputRef.current?.focus();
+                          setShowSuggestions(false);
+                        }
+                      }}
+                    >
+                      <label htmlFor="checkout-placeQuery" className="text-xs font-bold text-slate-700 block mb-1">
                         {lang === 'ta' ? 'பகுதி / தெரு தேடல்' : 'Search Street / Locality in Madurai'}
                       </label>
                       <div className="flex items-center border border-slate-300 rounded-xl px-3 py-2.5 bg-white focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-500/10 transition-all w-full min-w-0 box-border">
-                        <Search className="w-4 h-4 text-slate-400 mr-2 shrink-0" />
-                        <input
+                        <Search className="w-4 h-4 text-slate-600 mr-2 shrink-0" />
+                        <input id="checkout-placeQuery"
                           ref={searchInputRef}
                           type="text"
                           value={placeQuery}
                           onChange={(e) => {
-                            setPlaceQuery(e.target.value);
-                            setShowSuggestions(true);
+                            updatePlaceQuery(e.target.value);
                           }}
                           onFocus={() => {
                             if (suggestions.length > 0) setShowSuggestions(true);
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === 'ArrowDown' && showSuggestions && suggestions.length > 0) {
+                              event.preventDefault();
+                              document.querySelector<HTMLButtonElement>('#checkout-address-suggestions button')?.focus();
+                            }
                           }}
                           placeholder={
                             lang === 'ta'
                               ? 'உங்கள் தெரு அல்லது பகுதியைத் தேடுங்கள்...'
                               : 'Search your street, apartment, or area in Madurai...'
                           }
-                          className="flex-1 w-full min-w-0 text-xs outline-none font-medium text-slate-900 placeholder:text-slate-400 bg-transparent"
+                          className="flex-1 w-full min-w-0 text-xs outline-none font-medium text-slate-900 placeholder:text-slate-600 bg-transparent"
                         />
-                        {isSearchingPlaces && <Loader2 className="w-4 h-4 text-slate-400 animate-spin shrink-0" />}
+                        {isSearchingPlaces && <Loader2 className="w-4 h-4 text-slate-600 animate-spin shrink-0" />}
                         {placeQuery && !isSearchingPlaces && (
                           <button
                             type="button"
+                            aria-label={lang === 'ta' ? 'முகவரி தேடலை அழி' : 'Clear address search'}
                             onClick={() => {
-                              setPlaceQuery('');
+                              updatePlaceQuery('');
                               setSuggestions([]);
                               setShowSuggestions(false);
                               setAutoFilled(false);
                             }}
-                            className="p-1 text-slate-400 hover:text-slate-600 shrink-0"
+                            className="p-1 text-slate-600 hover:text-slate-600 shrink-0"
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
@@ -1026,20 +1003,18 @@ export default function CheckoutPage() {
 
                       {/* Autocomplete Dropdown List with Distance Badges */}
                       {showSuggestions && suggestions.length > 0 && (
-                        <div className="absolute left-0 right-0 top-full mt-1.5 bg-white rounded-2xl shadow-2xl border border-slate-200 max-h-80 overflow-y-auto divide-y divide-slate-100 z-50 w-full min-w-0 box-border animate-fade-in">
+                        <div id="checkout-address-suggestions" className="absolute left-0 right-0 top-full mt-1.5 bg-white rounded-2xl shadow-2xl border border-slate-200 max-h-80 overflow-y-auto divide-y divide-slate-100 z-50 w-full min-w-0 box-border animate-fade-in">
                           {suggestions.map((item) => (
-                            <div
+                            <button
                               key={item.id}
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                handleSelectSuggestion(item);
-                              }}
-                              className="p-3 hover:bg-slate-50 cursor-pointer flex items-start justify-between gap-3 transition-colors w-full min-w-0 box-border"
+                              type="button"
+                              onClick={() => handleSelectSuggestion(item)}
+                              className="p-3 text-left hover:bg-slate-50 focus-visible:bg-slate-100 cursor-pointer flex items-start justify-between gap-3 transition-colors w-full min-w-0 box-border"
                             >
-                              <div className="min-w-0 flex-1">
-                                <p className="font-bold text-xs text-slate-900 break-words leading-tight">{item.title}</p>
-                                <p className="text-[11px] text-slate-500 break-words mt-0.5">{item.fullAddress}</p>
-                              </div>
+                              <span className="min-w-0 flex-1">
+                                <span className="block font-bold text-xs text-slate-900 break-words leading-tight">{item.title}</span>
+                                <span className="block text-[11px] text-slate-500 break-words mt-0.5">{item.fullAddress}</span>
+                              </span>
                               <span
                                 className={`text-[10px] font-black px-2 py-0.5 rounded-md shrink-0 ${
                                   item.deliverable
@@ -1048,10 +1023,10 @@ export default function CheckoutPage() {
                                 }`}
                               >
                                 {item.deliverable
-                                  ? `${item.distanceKm} km`
-                                  : `${item.distanceKm} km • Unserviceable`}
+                                  ? `${item.distanceKm.toFixed(2)} km`
+                                  : `${item.distanceKm.toFixed(2)} km • Unserviceable`}
                               </span>
-                            </div>
+                            </button>
                           ))}
                         </div>
                       )}
@@ -1060,10 +1035,10 @@ export default function CheckoutPage() {
                     {/* Detailed Address Inputs (Zero pre-filled dummy strings) */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs w-full min-w-0">
                       <div className="w-full min-w-0">
-                        <label className="block font-bold text-slate-700 mb-1">
+                        <label htmlFor="checkout-houseNo" className="block font-bold text-slate-700 mb-1">
                           {lang === 'ta' ? 'வீடு / பிளாட் / கட்டட எண் *' : 'Door / Flat / Building No. *'}
                         </label>
-                        <input
+                        <input id="checkout-houseNo"
                           ref={houseNoInputRef}
                           type="text"
                           required
@@ -1079,10 +1054,10 @@ export default function CheckoutPage() {
                       </div>
 
                       <div className="w-full min-w-0">
-                        <label className="block font-bold text-slate-700 mb-1">
+                        <label htmlFor="checkout-street" className="block font-bold text-slate-700 mb-1">
                           {lang === 'ta' ? 'தெரு பெயர் *' : 'Street / Road Name *'}
                         </label>
-                        <input
+                        <input id="checkout-street"
                           type="text"
                           required
                           value={street}
@@ -1093,10 +1068,10 @@ export default function CheckoutPage() {
                       </div>
 
                       <div className="w-full min-w-0">
-                        <label className="block font-bold text-slate-700 mb-1">
+                        <label htmlFor="checkout-area" className="block font-bold text-slate-700 mb-1">
                           {lang === 'ta' ? 'பகுதி / ஏரியா *' : 'Area / Locality *'}
                         </label>
-                        <input
+                        <input id="checkout-area"
                           type="text"
                           required
                           value={area}
@@ -1107,10 +1082,10 @@ export default function CheckoutPage() {
                       </div>
 
                       <div className="w-full min-w-0">
-                        <label className="block font-bold text-slate-700 mb-1">
+                        <label htmlFor="checkout-pincode" className="block font-bold text-slate-700 mb-1">
                           {lang === 'ta' ? 'அஞ்சல் குறியீடு (Pincode) *' : 'Pincode (6 digits) *'}
                         </label>
-                        <input
+                        <input id="checkout-pincode"
                           type="text"
                           required
                           maxLength={6}
@@ -1122,10 +1097,10 @@ export default function CheckoutPage() {
                       </div>
 
                       <div className="sm:col-span-2 w-full min-w-0">
-                        <label className="block font-bold text-slate-700 mb-1">
+                        <label htmlFor="checkout-landmark" className="block font-bold text-slate-700 mb-1">
                           {lang === 'ta' ? 'அடையாளம் (Landmark - விருப்பம்)' : 'Landmark (Optional)'}
                         </label>
-                        <input
+                        <input id="checkout-landmark"
                           type="text"
                           value={landmark}
                           onChange={(e) => setLandmark(e.target.value)}
@@ -1148,7 +1123,7 @@ export default function CheckoutPage() {
                             onClick={() => setTag(tVal)}
                             className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold border transition-all ${
                               tag === tVal
-                                ? 'bg-apple text-white border-apple shadow-2xs'
+                                ? 'bg-apple text-brand-forest border-apple shadow-2xs'
                                 : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
                             }`}
                           >
@@ -1303,8 +1278,8 @@ export default function CheckoutPage() {
                       <div className="min-w-0 flex-1">
                         <h4 className="font-black text-xs sm:text-sm text-rose-900 leading-snug break-words">
                           {lang === 'ta'
-                            ? `இங்கு டெலிவரி செய்ய இயலாது — 3 கி.மீ எல்லைக்கு வெளியே உள்ளது (${activeDistance} கி.மீ தூரம்)`
-                            : `Could Not Deliver Here — Outside 3 km Radius (${activeDistance} km away)`}
+                            ? `இங்கு டெலிவரி செய்ய இயலாது — 3 கி.மீ எல்லைக்கு வெளியே உள்ளது (${activeDistance.toFixed(2)} கி.மீ தூரம்)`
+                            : `Could Not Deliver Here — Outside 3 km Radius (${activeDistance.toFixed(2)} km away)`}
                         </h4>
                         <p className="text-[11px] sm:text-xs text-rose-800/80 mt-1 leading-relaxed font-medium break-words">
                           {lang === 'ta'
@@ -1397,54 +1372,23 @@ export default function CheckoutPage() {
                       {t('step3Title', lang)}
                     </h3>
                     <p className="text-xs text-slate-500">
-                      {lang === 'ta' ? 'பாதுகாப்பான கட்டண முறை' : '100% Secure Payment Options'}
+                      {lang === 'ta' ? 'டெலிவரியின்போது பணம் செலுத்துங்கள்' : 'Pay when your order arrives'}
                     </p>
                   </div>
                 </div>
 
-                <div className="space-y-3 w-full min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('upi')}
-                    className={`w-full p-3.5 sm:p-4 rounded-xl border-2 text-left transition-all flex items-center gap-3.5 box-border ${
-                      paymentMethod === 'upi'
-                        ? 'border-apple bg-brand-mint'
-                        : 'border-slate-200 hover:border-slate-300 bg-slate-50/50'
-                    }`}
-                  >
-                    <div className="w-10 h-10 rounded-xl bg-emerald-100 text-brand-primary flex items-center justify-center shrink-0">
-                      <IconCreditCard className="w-5 h-5 text-emerald-800" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="font-black text-sm text-slate-900 leading-tight break-words">{t('payOnline', lang)}</p>
-                      <p className="text-xs text-emerald-700 font-bold mt-0.5 leading-tight break-words">{t('zeroFee', lang)}</p>
-                    </div>
-                    <div className="w-5 h-5 shrink-0 flex items-center justify-center">
-                      {paymentMethod === 'upi' && <IconCheckCircle className="w-5 h-5 text-emerald-700" />}
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('cod')}
-                    className={`w-full p-3.5 sm:p-4 rounded-xl border-2 text-left transition-all flex items-center gap-3.5 box-border ${
-                      paymentMethod === 'cod'
-                        ? 'border-apple bg-brand-mint'
-                        : 'border-slate-200 hover:border-slate-300 bg-slate-50/50'
-                    }`}
-                  >
-                    <div className="w-10 h-10 rounded-xl bg-emerald-100 text-brand-primary flex items-center justify-center shrink-0">
-                      <IconHome className="w-5 h-5 text-emerald-800" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="font-black text-sm text-slate-900 leading-tight break-words">{t('cashOnDelivery', lang)}</p>
-                      <p className="text-xs text-emerald-700 font-bold mt-0.5 leading-tight break-words">{t('codDesc', lang)}</p>
-                    </div>
-                    <div className="w-5 h-5 shrink-0 flex items-center justify-center">
-                      {paymentMethod === 'cod' && <IconCheckCircle className="w-5 h-5 text-emerald-700" />}
-                    </div>
-                  </button>
+                <div className="w-full p-3.5 sm:p-4 rounded-xl border-2 border-apple bg-brand-mint flex items-center gap-3.5">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-100 text-brand-deep flex items-center justify-center shrink-0">
+                    <IconHome className="w-5 h-5 text-emerald-800" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="font-black text-sm text-slate-900 leading-tight break-words">{t('cashOnDelivery', lang)}</p>
+                    <p className="text-xs text-emerald-700 font-bold mt-0.5 leading-tight break-words">{t('codDesc', lang)}</p>
+                  </div>
+                  <IconCheckCircle className="w-5 h-5 text-emerald-700 shrink-0" />
                 </div>
+
+                {orderError && <p role="alert" className="text-sm font-semibold text-rose-800">{orderError}</p>}
 
                 {/* Bottom Action Row: Back + Confirm Order Button */}
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-3 border-t border-slate-100 w-full min-w-0">
@@ -1461,11 +1405,11 @@ export default function CheckoutPage() {
                   <button
                     type="button"
                     onClick={handlePlaceOrder}
-                    disabled={isSubmittingOrder || !isDeliverable || !phoneVerified}
+                    disabled={isSubmittingOrder || !isDeliverable || !phoneVerified || state.catalogStatus !== 'available'}
                     className={`flex-1 w-full min-w-0 px-4 py-3 rounded-xl font-black text-xs sm:text-sm transition-all flex items-center justify-center text-center shadow-md box-border ${
                       isDeliverable && phoneVerified && !isSubmittingOrder
-                        ? 'bg-apple hover:bg-apple-hover text-white shadow-emerald-500/20 active:scale-98 cursor-pointer'
-                        : 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
+                        ? 'bg-apple hover:bg-apple-hover text-brand-forest shadow-emerald-500/20 active:scale-98 cursor-pointer'
+                        : 'bg-slate-200 text-slate-600 cursor-not-allowed shadow-none'
                     }`}
                     style={{ minHeight: '48px' }}
                   >
@@ -1505,16 +1449,14 @@ export default function CheckoutPage() {
                 {/* Items Preview */}
                 <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 pr-1 w-full min-w-0">
                   {state.cart.map((item) => {
-                    const product =
-                      (state.catalog || products).find((p) => p.id === item.productId) ||
-                      products.find((p) => p.id === item.productId);
+                    const product = state.catalog.find((entry) => entry.id === item.productId);
                     if (!product) return null;
-                    const variant = product.variants[item.variantIndex];
+                    const variant = resolveVariant(product.variants, item);
                     if (!variant) return null;
 
                     return (
                       <div
-                        key={`${item.productId}-${item.variantIndex}`}
+                        key={`${item.productId}-${item.variantId ?? item.variantLabel ?? item.variantIndex}`}
                         className="py-2.5 flex items-center gap-3 w-full min-w-0"
                       >
                         <div className="w-10 h-10 rounded-lg overflow-hidden bg-slate-50 shrink-0 border border-slate-200 relative">

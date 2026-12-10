@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { useStore } from '@/context/StoreContext';
 import { t } from '@/data/translations';
 import { products } from '@/data/products';
@@ -18,31 +18,23 @@ import {
 export default function MobileBottomNav() {
   const { state, dispatch, getCartItemCount, getCartSubtotal, getCartDiscount } = useStore();
   const lang = state.lang;
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
   // Hide floating dock during checkout so it never blocks payment/address forms
   if (state.currentPage === 'checkout') {
     return null;
   }
 
-  const cartCount = mounted ? getCartItemCount() : 0;
-  const cartSubtotal = mounted ? getCartSubtotal() : 0;
-  const cartSavings = mounted ? getCartDiscount() : 0;
+  const cartCount = getCartItemCount();
+  const cartSubtotal = getCartSubtotal();
+  const cartSavings = getCartDiscount();
   const freeDeliveryDiff = Math.max(0, FREE_DELIVERY_THRESHOLD - cartSubtotal);
   const freeDeliveryProgress = Math.min(100, Math.round((cartSubtotal / FREE_DELIVERY_THRESHOLD) * 100));
 
   // Get last 3 products added to cart for thumbnail stack
-  const recentCartProducts = mounted
-    ? state.cart
+  const recentCartProducts = state.cart
         .slice(-3)
         .reverse()
         .map((item) => products.find((p) => p.id === item.productId))
-        .filter(Boolean)
-    : [];
+        .filter(Boolean);
 
   const navItems = [
     { key: 'home', Icon: Home, label: t('home', lang) },
@@ -141,7 +133,7 @@ export default function MobileBottomNav() {
         {navItems.map((item) => {
           const isActive = item.isCart
             ? state.cartOpen
-            : (state.currentPage === item.key || (item.key === 'orders' && state.currentPage === 'monthly-list')) && !state.cartOpen;
+            : (state.currentPage === item.key || (item.key === 'orders' && state.currentPage === 'order-again')) && !state.cartOpen;
           const NavIcon = item.Icon;
 
           return (
@@ -163,12 +155,12 @@ export default function MobileBottomNav() {
               aria-haspopup={item.isCart ? 'dialog' : undefined}
               className={`flex flex-col items-center justify-center min-h-[44px] min-w-[44px] transition-all duration-200 active:scale-95 relative select-none ${
                 isActive
-                  ? 'bg-brand-mint text-brand-forest font-bold rounded-full px-3 sm:px-3.5 py-1 sm:py-1.5 shadow-2xs ring-1 ring-apple/50'
+                  ? 'bg-emerald-100/90 text-emerald-800 font-bold rounded-full px-3 sm:px-3.5 py-1 sm:py-1.5 shadow-2xs ring-1 ring-emerald-300/40'
                   : 'text-slate-600 hover:text-slate-900 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full hover:bg-slate-100/70'
               }`}
             >
               <span className="relative flex items-center justify-center">
-                <NavIcon aria-hidden="true" className={`w-5 h-5 transition-transform duration-200 ${isActive ? 'scale-110 text-brand-highlight' : 'text-slate-600'}`} />
+                <NavIcon aria-hidden="true" className={`w-5 h-5 transition-transform duration-200 ${isActive ? 'scale-110 text-emerald-700' : 'text-slate-600'}`} />
                 {item.isCart && cartCount > 0 && (
                   <span className="absolute -top-1.5 -right-2 bg-brand-forest text-white text-[10px] font-bold min-w-[18px] h-[18px] rounded-full flex items-center justify-center ring-2 ring-white shadow-xs px-1">
                     <span className="sr-only">{lang === 'ta' ? 'பொருட்கள்:' : 'Items:'} </span>
@@ -176,7 +168,7 @@ export default function MobileBottomNav() {
                   </span>
                 )}
               </span>
-              <span className={`text-[10px] font-semibold leading-none mt-1 whitespace-nowrap ${isActive ? 'text-brand-forest font-bold' : 'text-slate-600'}`}>
+              <span className={`text-[10px] font-semibold leading-none mt-1 whitespace-nowrap ${isActive ? 'text-emerald-900 font-bold' : 'text-slate-600'}`}>
                 {item.label}
               </span>
             </button>

@@ -1,3 +1,5 @@
+import type { Tables } from '@/lib/database.types';
+import { readRequestJson } from '@/lib/requestBody';
 import { NextRequest, NextResponse } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import crypto from 'crypto';
@@ -5,22 +7,29 @@ import { z } from 'zod';
 import { supabase as defaultAnonSupabase } from '@/lib/supabase';
 import { logger, handleApiError } from '@/lib/logger';
 import { sanitizeInput } from '@/lib/resilience';
-import { products as fallbackCatalog, categories as fallbackCategories } from '@/data/products';
-import { parseDeliverySlot, formatDeliverySlot, applyOrderOverlay, setOrderOverlay } from '@/lib/order-utils';
+import { shopPeriod, type ShopPeriod } from '@/lib/shopDate';
+import { parseDeliverySlot } from '@/lib/order-utils';
 import { requireAdmin, createServerAdminClient, riderUsernameToSyntheticEmail } from '@/lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
 
-interface CsvRowPayload {
-  itemNameOrId?: string;
-  variantLabel?: string;
-  price?: number;
-  mrp?: number;
-  stockQty?: number;
-}
+const CsvRowSchema = z.object({
+  itemNameOrId: z.string().trim().min(1).max(200),
+  variantLabel: z.string().trim().max(80).optional(),
+  price: z.number().positive().max(1_000_000).optional(),
+  mrp: z.number().positive().max(1_000_000).optional(),
+  stockQty: z.number().int().nonnegative().max(2_147_483_647).optional(),
+});
+const CsvRowsSchema = z.array(CsvRowSchema).min(1).max(500);
+const CsvBodySchema = z.union([CsvRowsSchema, z.object({ rows: CsvRowsSchema }).transform(({ rows }) => rows)]);
 
-// Allowed order status values
-const ALLOWED_ORDER_STATUSES = new Set([0, 1, 2, 3, 4]);
+const OrderTransitionSchema = z.object({
+  orderId: z.string().min(1).max(100),
+  status: z.number().int().min(1).max(3),
+  expectedStatus: z.number().int().min(0).max(4).optional(),
+  paymentStatus: z.enum(['pending', 'paid', 'failed', 'cancelled']).optional(),
+  reason: z.string().trim().max(300).optional(),
+});
 
 // URL validation helper (http/https only)
 function isValidImageUrl(urlStr: string): boolean {
@@ -53,24 +62,40 @@ export async function GET(req: NextRequest) {
   const sessionDb = auth.supabase;
 
   try {
+    const report = req.nextUrl.searchParams.get('report');
+    if (report !== null) {
+      const periods = ['today', 'yesterday', '7days', 'month', 'all'];
+      if (!periods.includes(report)) return NextResponse.json({ error: 'Invalid report period' }, { status: 400 });
+      const bounds = shopPeriod(report as ShopPeriod);
+      const { data, error } = await sessionDb.rpc('admin_report_orders', {
+        p_until: bounds.to, p_since: bounds.from,
+      });
+      if (error?.code === '54000') {
+        return NextResponse.json({ error: 'Choose a shorter reporting period.' }, { status: 422 });
+      }
+      if (error || !Array.isArray(data)) throw new Error('Report unavailable');
+      return NextResponse.json({ orders: data }, { headers: { 'Cache-Control': 'private, no-store' } });
+    }
     // Read pagination parameters from query string (default 100, max 200)
-    const page = Math.max(1, parseInt(req.nextUrl.searchParams.get('page') || '1', 10));
-    const limit = Math.min(200, Math.max(1, parseInt(req.nextUrl.searchParams.get('limit') || '100', 10)));
+    const page = Math.max(1, parseInt(req.nextUrl.searchParams.get('page') || '1', 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.nextUrl.searchParams.get('limit') || '100', 10) || 100));
     const offset = (page - 1) * limit;
 
     // Concurrently fetch orders, products+variants, categories, riders, and feature flags in parallel
     const [
-      { data: rawOrders, error: ordersError },
+      { data: historyOrders, error: ordersError, count: historyCount },
+      { data: activeOrders, error: activeOrdersError, count: activeCount },
       { data: rawProducts, error: productsError },
-      { data: rawCategories },
-      { data: rawRiders },
-      { data: rawFlags },
+      { data: rawCategories, error: categoriesError },
+      { data: rawRiders, error: ridersError },
+      { data: rawFlags, error: flagsError },
     ] = await Promise.all([
       sessionDb
         .from('orders')
-        .select('*, order_items(*)')
-        .order('created_at', { ascending: false })
-        .range(offset, offset + limit - 1),
+        .select('*, order_items(*)', { count: 'exact' })
+        .in('status', [3, 4]).order('created_at', { ascending: false }).order('id'),
+      sessionDb.from('orders').select('*, order_items(*)', { count: 'exact' })
+        .in('status', [0, 1, 2]).order('created_at', { ascending: false }).order('id').range(0, 999),
       sessionDb
         .from('products')
         .select('id, name_en, name_ta, category_id, image, in_stock, search_aliases, product_variants(*)')
@@ -88,69 +113,34 @@ export async function GET(req: NextRequest) {
         .select('key, enabled'),
     ]);
 
-    let categories = fallbackCategories;
-    if (rawCategories && rawCategories.length > 0) {
-      categories = rawCategories.map((c: any) => ({
-        id: c.id,
-        nameEn: c.name_en,
-        nameTa: c.name_ta || '',
-        image: c.image || '',
-      }));
+    if (ordersError || activeOrdersError || (activeCount ?? 0) > (activeOrders?.length ?? 0) || productsError || categoriesError || ridersError || flagsError) {
+      return NextResponse.json({ error: 'Dashboard data temporarily unavailable' }, {
+        status: 503, headers: { 'Cache-Control': 'no-store' },
+      });
     }
 
-    let isAcceptingOrders = true;
-    if (rawFlags && Array.isArray(rawFlags)) {
-      const flag = rawFlags.find((f: any) => f.key === 'accepting_orders');
-      if (flag) isAcceptingOrders = Boolean(flag.enabled);
-    }
+    const categories = (rawCategories ?? []).map((category: Tables<'categories'>) => ({
+      id: category.id, nameEn: category.name_en, nameTa: category.name_ta || '', image: category.image || '',
+    }));
+    const isAcceptingOrders = rawFlags?.find((flag: Pick<Tables<'feature_flags'>, 'key' | 'enabled'>) => flag.key === 'accepting_orders')?.enabled === true;
+    const products: (Tables<'products'> & { product_variants: Tables<'product_variants'>[] })[] = rawProducts ?? [];
+    const catalog = products.map((product) => ({
+      id: product.id,
+      nameEn: product.name_en,
+      nameTa: product.name_ta,
+      categoryId: product.category_id,
+      image: product.image,
+      inStock: Boolean(product.in_stock),
+      variants: (product.product_variants ?? []).map((variant) => ({
+        id: variant.id, label: variant.label,
+        price: Number(variant.price), mrp: Number(variant.mrp), stock_qty: variant.stock_qty,
+      })),
+    }));
 
-    // Merge or fallback catalog if table is empty or errored
-    let catalog: any[] = [];
-    if (!productsError && rawProducts && rawProducts.length > 0) {
-      catalog = rawProducts.map((p: any) => ({
-        id: p.id,
-        nameEn: p.name_en,
-        nameTa: p.name_ta,
-        categoryId: p.category_id,
-        image: p.image,
-        inStock: Boolean(p.in_stock),
-        variants: Array.isArray(p.product_variants) && p.product_variants.length > 0
-          ? p.product_variants.map((v: any) => ({
-              id: v.id,
-              label: v.label,
-              price: Number(v.price),
-              mrp: Number(v.mrp),
-              stock_qty: typeof v.stock_qty === 'number' ? v.stock_qty : 20,
-            }))
-          : [
-              {
-                id: `${p.id}-v1`,
-                label: 'Standard Pack',
-                price: 50,
-                mrp: 60,
-                stock_qty: 20,
-              },
-            ],
-      }));
-    } else {
-      catalog = fallbackCatalog.map((p) => ({
-        id: p.id,
-        nameEn: p.nameEn,
-        nameTa: p.nameTa,
-        categoryId: p.category,
-        image: p.image,
-        inStock: p.inStock,
-        variants: p.variants.map((v, i) => ({
-          id: `${p.id}-v${i + 1}`,
-          label: v.label,
-          price: v.price,
-          mrp: v.mrp,
-          stock_qty: 15,
-        })),
-      }));
-    }
-
-    const orders = (rawOrders || []).map(applyOrderOverlay).map((o: any) => ({
+    const ridersById = new Map<string, Pick<Tables<'riders'>, 'full_name' | 'phone'>>(
+      (rawRiders ?? []).map((rider: Tables<'riders'>) => [rider.id, rider]),
+    );
+    const orders = [...(activeOrders ?? []), ...(historyOrders ?? [])].map((o: any) => ({
       id: o.id,
       customerName: o.customer_name || 'Valued Customer',
       phone: o.phone || '',
@@ -171,8 +161,8 @@ export async function GET(req: NextRequest) {
       recipientName: o.recipient_name || undefined,
       recipientPhone: o.recipient_phone || undefined,
       assignedRiderId: o.assigned_rider_id || undefined,
-      assignedRiderName: o.assigned_rider_name || parseDeliverySlot(o.delivery_slot).riderName || undefined,
-      assignedRiderPhone: o.assigned_rider_phone || parseDeliverySlot(o.delivery_slot).riderPhone || undefined,
+      assignedRiderName: ridersById.get(o.assigned_rider_id)?.full_name || (!o.assigned_rider_id && parseDeliverySlot(o.delivery_slot).riderName) || undefined,
+      assignedRiderPhone: ridersById.get(o.assigned_rider_id)?.phone || (!o.assigned_rider_id && parseDeliverySlot(o.delivery_slot).riderPhone) || undefined,
       items: Array.isArray(o.order_items)
         ? o.order_items.map((item: any) => {
             const prod = catalog.find((p) => p.id === item.product_id);
@@ -208,10 +198,11 @@ export async function GET(req: NextRequest) {
       categories,
       riders,
       acceptingOrders: isAcceptingOrders,
-    });
+      hasMoreHistory: (historyCount ?? 0) > offset + limit,
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (err: any) {
     logger.error('ADMIN_GET_FAILED', 'Failed to fetch admin dashboard data', { error: err.message });
-    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+    return NextResponse.json({ error: 'Dashboard data temporarily unavailable' }, { status: 503, headers: { 'Cache-Control': 'no-store' } });
   }
 }
 
@@ -224,7 +215,8 @@ export async function PATCH(req: NextRequest) {
   const sessionDb = auth.supabase;
 
   try {
-    const rawBody = await req.json();
+    const rawBody = await readRequestJson(req);
+    if (rawBody instanceof NextResponse) return rawBody;
     const AdminActionSchema = z.object({
       action: z.string().min(1, 'Valid action is required'),
     }).passthrough();
@@ -239,41 +231,27 @@ export async function PATCH(req: NextRequest) {
     // -------------------------------------------------------------------------
     // a) UPDATE_ORDER_STATUS
     // -------------------------------------------------------------------------
-    if (action === 'UPDATE_ORDER_STATUS') {
-      const { orderId, status, paymentStatus } = body;
-      if (!orderId || typeof status !== 'number' || !ALLOWED_ORDER_STATUSES.has(status)) {
-        return NextResponse.json({ error: 'Valid orderId and numeric status (0-4) required' }, { status: 400 });
+    if (action === 'UPDATE_ORDER_STATUS' || action === 'CANCEL_ORDER') {
+      const cancelling = action === 'CANCEL_ORDER';
+      const transition = OrderTransitionSchema.safeParse(cancelling ? { ...body, status: 1 } : body);
+      if (!transition.success) {
+        return NextResponse.json({ error: 'Invalid order update' }, { status: 400 });
       }
-
-      const updateData: Record<string, any> = { status, updated_at: new Date().toISOString() };
-      if (paymentStatus) {
-        if (typeof paymentStatus !== 'string' || !['pending', 'paid', 'failed', 'cancelled'].includes(paymentStatus)) {
-          return NextResponse.json({ error: 'Invalid paymentStatus' }, { status: 400 });
-        }
-        updateData.payment_status = paymentStatus;
+      const { orderId, status, expectedStatus, paymentStatus, reason } = transition.data;
+      const { data: result, error } = await sessionDb.rpc('admin_transition_order', {
+        p_order_id: orderId,
+        p_new_status: cancelling ? 4 : status,
+        p_expected_status: expectedStatus,
+        p_payment_status: cancelling ? undefined : paymentStatus,
+        p_cancel_reason: cancelling && reason ? sanitizeInput(reason, 300) : undefined,
+      });
+      if (error?.code === '40001') {
+        return NextResponse.json({ error: 'Order state changed or requires reconciliation. Refresh the order.' }, { status: 409 });
       }
-
-      setOrderOverlay(orderId, { status, paymentStatus });
-
-      const { error } = await sessionDb
-        .from('orders')
-        .update(updateData)
-        .eq('id', orderId);
-
-      if (error) {
-        throw error;
-      }
-
-      try {
-        await sessionDb.from('audit_logs').insert({
-          action: 'UPDATE_ORDER_STATUS',
-          details: { orderId, status, paymentStatus },
-          timestamp: new Date().toISOString(),
-        });
-      } catch {}
-
-      logger.info('ADMIN_ORDER_STATUS_UPDATED', `Order ${orderId} updated to status ${status}`, { orderId, status });
-      return NextResponse.json({ success: true, orderId, status });
+      if (error?.code === 'P0002') return NextResponse.json({ error: 'Order unavailable' }, { status: 404 });
+      if (error || !result) throw error ?? new Error('Order update could not be confirmed');
+      logger.info('ADMIN_ORDER_STATUS_UPDATED', 'Order status saved', { orderId, status: result.status });
+      return NextResponse.json({ success: true, orderId, status: result.status, paymentStatus: result.paymentStatus });
     }
 
     // -------------------------------------------------------------------------
@@ -286,7 +264,7 @@ export async function PATCH(req: NextRequest) {
       }
 
       // Input validations: price > 0, mrp >= price, stockQty >= 0
-      const updatePayload: Record<string, any> = {};
+      const updatePayload: Record<string, number> = {};
       if (price !== undefined) {
         if (typeof price !== 'number' || price <= 0 || isNaN(price)) {
           return NextResponse.json({ error: 'Price must be a number greater than 0' }, { status: 400 });
@@ -311,41 +289,19 @@ export async function PATCH(req: NextRequest) {
         updatePayload.stock_qty = stockQty;
       }
 
-      if (variantId) {
-        await sessionDb
-          .from('product_variants')
-          .update(updatePayload)
-          .eq('id', variantId);
+      if (typeof variantId !== 'string' || Object.keys(updatePayload).length === 0) {
+        return NextResponse.json({ error: 'Variant ID and at least one changed field are required' }, { status: 400 });
       }
 
-      // Enforce the < 5 stock buffer rule across all variants of this product
-      const { data: variants } = await sessionDb
-        .from('product_variants')
-        .select('stock_qty')
-        .eq('product_id', productId);
+      const { data: newInStock, error } = await sessionDb.rpc('admin_write_inventory', {
+        p_product_id: productId, p_variant_id: variantId, p_changes: updatePayload,
+      });
+      if (error?.code === '23514') return NextResponse.json({ error: 'Price, MRP or stock is invalid' }, { status: 400 });
+      if (error || newInStock === null) throw error ?? new Error('Inventory write unconfirmed');
+      triggerCatalogRevalidation();
 
-      let allBelowFive = false;
-      if (variants && variants.length > 0) {
-        allBelowFive = variants.every((v: any) => (v.stock_qty ?? 0) < 5);
-      } else if (typeof stockQty === 'number') {
-        allBelowFive = stockQty < 5;
-      }
 
-      const newInStock = !allBelowFive;
-      await sessionDb
-        .from('products')
-        .update({ in_stock: newInStock })
-        .eq('id', productId);
-
-      try {
-        await sessionDb.from('audit_logs').insert({
-          action: 'UPDATE_VARIANT_STOCK_PRICE',
-          details: { variantId, productId, updatePayload, newInStock },
-          timestamp: new Date().toISOString(),
-        });
-      } catch {}
-
-      return NextResponse.json({ success: true, inStock: newInStock, autoDisabled: allBelowFive });
+      return NextResponse.json({ success: true, inStock: newInStock, autoDisabled: stockQty !== undefined && !newInStock });
     }
 
     // -------------------------------------------------------------------------
@@ -360,17 +316,10 @@ export async function PATCH(req: NextRequest) {
       await sessionDb
         .from('products')
         .update({ in_stock: inStock })
-        .eq('id', productId);
+        .eq('id', productId).select('id').single().throwOnError();
 
       triggerCatalogRevalidation();
 
-      try {
-        await sessionDb.from('audit_logs').insert({
-          action: 'TOGGLE_PRODUCT_STOCK',
-          details: { productId, inStock },
-          timestamp: new Date().toISOString(),
-        });
-      } catch {}
 
       return NextResponse.json({ success: true, productId, inStock });
     }
@@ -386,18 +335,10 @@ export async function PATCH(req: NextRequest) {
 
       await sessionDb
         .from('feature_flags')
-        .upsert({ key: 'accepting_orders', enabled })
-        .eq('key', 'accepting_orders');
+        .upsert({ key: 'accepting_orders', enabled }).select('key').single().throwOnError();
 
       triggerCatalogRevalidation();
 
-      try {
-        await sessionDb.from('audit_logs').insert({
-          action: 'TOGGLE_STORE_STATUS',
-          details: { acceptingOrders: enabled },
-          timestamp: new Date().toISOString(),
-        });
-      } catch {}
 
       return NextResponse.json({ success: true, acceptingOrders: enabled });
     }
@@ -406,108 +347,24 @@ export async function PATCH(req: NextRequest) {
     // e) ASSIGN_RIDER (Uses admin_assign_rider RPC with admin's own session)
     // -------------------------------------------------------------------------
     if (action === 'ASSIGN_RIDER') {
-      const { orderId, riderId, riderName, riderPhone, forceReassign } = body;
-      if (!orderId) {
-        return NextResponse.json({ error: 'orderId is required' }, { status: 400 });
+      const { orderId, riderId, expectedRiderId } = body;
+      if (typeof orderId !== 'string' || !z.uuid().safeParse(riderId).success ||
+          (expectedRiderId !== undefined && !z.uuid().safeParse(expectedRiderId).success)) {
+        return NextResponse.json({ error: 'Choose an active rider to assign' }, { status: 400 });
       }
-
-      let targetRiderId = riderId;
-
-      if (!targetRiderId && (riderPhone || riderName)) {
-        let riderQuery = sessionDb.from('riders').select('id, full_name, phone').eq('is_active', true);
-        if (riderPhone) {
-          const cleanPhone = riderPhone.replace(/\D/g, '').slice(-10);
-          riderQuery = riderQuery.ilike('phone', `%${cleanPhone}%`);
-        } else if (riderName) {
-          riderQuery = riderQuery.ilike('full_name', `%${riderName.trim()}%`);
-        }
-        const { data: matchedRiders } = await riderQuery.limit(1);
-        if (matchedRiders && matchedRiders.length > 0) {
-          targetRiderId = matchedRiders[0].id;
-        }
-      }
-
-      if (!targetRiderId) {
-        return NextResponse.json({ error: 'Valid active riderId or rider phone is required for assignment' }, { status: 400 });
-      }
-
-      // Invoke the authoritative RPC function with admin session
-      const { data: rpcResult, error: rpcError } = await sessionDb.rpc('admin_assign_rider', {
-        p_order_id: orderId,
-        p_rider_id: targetRiderId,
-        p_force_reassign: Boolean(forceReassign),
+      const { data: rpcResult, error: rpcError } = await sessionDb.rpc('admin_assign_rider_checked', {
+        p_order_id: orderId, p_rider_id: riderId, p_expected_rider_id: expectedRiderId,
       });
 
+      if (rpcError?.code === '40001') {
+        return NextResponse.json({ error: 'Rider assignment changed. Refresh the order before replacing it.' }, { status: 409 });
+      }
       if (rpcError) {
-        logger.error('ADMIN_ASSIGN_RIDER_RPC_FAILED', rpcError.message, { orderId, targetRiderId });
+        logger.error('ADMIN_ASSIGN_RIDER_RPC_FAILED', rpcError.message, { orderId, riderId });
         return NextResponse.json({ error: rpcError.message || 'Failed to assign rider' }, { status: 400 });
       }
 
-      // Sync delivery_slot and local overlay
-      const { data: existingOrder } = await sessionDb
-        .from('orders')
-        .select('delivery_slot')
-        .eq('id', orderId)
-        .single();
-
-      const newSlot = formatDeliverySlot(
-        existingOrder?.delivery_slot,
-        riderName ? sanitizeInput(riderName) : null,
-        riderPhone ? sanitizeInput(riderPhone) : null
-      );
-
-      await sessionDb.from('orders').update({ delivery_slot: newSlot }).eq('id', orderId);
-
-      setOrderOverlay(orderId, {
-        status: 1,
-        deliverySlot: newSlot,
-        assignedRiderName: riderName ? sanitizeInput(riderName) : undefined,
-        assignedRiderPhone: riderPhone ? sanitizeInput(riderPhone) : undefined,
-      });
-
-      try {
-        await sessionDb.from('audit_logs').insert({
-          action: 'ASSIGN_RIDER',
-          details: { orderId, riderId, riderName },
-          timestamp: new Date().toISOString(),
-        });
-      } catch {}
-
       return NextResponse.json({ success: true, orderId, rpcResult });
-    }
-
-    // -------------------------------------------------------------------------
-    // f) CANCEL_ORDER
-    // -------------------------------------------------------------------------
-    if (action === 'CANCEL_ORDER') {
-      const { orderId, reason } = body;
-      if (!orderId) {
-        return NextResponse.json({ error: 'orderId is required' }, { status: 400 });
-      }
-
-      const updateData: Record<string, any> = {
-        status: 4, // 4: Cancelled / Void
-        payment_status: 'cancelled',
-        updated_at: new Date().toISOString(),
-      };
-      if (reason) updateData.notes = sanitizeInput(reason);
-
-      const { error } = await sessionDb
-        .from('orders')
-        .update(updateData)
-        .eq('id', orderId);
-
-      if (error) throw error;
-
-      try {
-        await sessionDb.from('audit_logs').insert({
-          action: 'CANCEL_ORDER',
-          details: { orderId, reason },
-          timestamp: new Date().toISOString(),
-        });
-      } catch {}
-
-      return NextResponse.json({ success: true, orderId, status: 4 });
     }
 
     // -------------------------------------------------------------------------
@@ -536,12 +393,12 @@ export async function PATCH(req: NextRequest) {
       const inStock = typeof product.inStock === 'boolean' ? product.inStock : true;
 
       const variants = Array.isArray(product.variants) && product.variants.length > 0
-        ? product.variants.map((v: any, idx: number) => {
+        ? product.variants.map((v: any) => {
             const price = Math.max(0.01, Number(v.price) || 0);
             const mrp = Math.max(price, Number(v.mrp) || price);
             const stockQty = Math.max(0, parseInt(v.stock_qty, 10) || 0);
             return {
-              id: v.id || `${id}-v${idx + 1}`,
+              id: v.id || crypto.randomUUID(),
               product_id: id,
               label: sanitizeInput(v.label || '1 pack'),
               price,
@@ -550,7 +407,7 @@ export async function PATCH(req: NextRequest) {
             };
           })
         : [{
-            id: `${id}-v1`,
+            id: crypto.randomUUID(),
             product_id: id,
             label: 'Standard Pack',
             price: 50,
@@ -560,45 +417,15 @@ export async function PATCH(req: NextRequest) {
 
       const searchAliases = product.searchAliases ? sanitizeInput(product.searchAliases) : '';
 
-      try {
-        await sessionDb.from('products').upsert({
-          id,
-          name_en: nameEn,
-          name_ta: nameTa,
-          category_id: categoryId,
-          image,
-          in_stock: inStock,
-          search_aliases: searchAliases,
-        });
-
-        if (variants.length > 0) {
-          await sessionDb.from('product_variants').upsert(variants);
-        }
-
-        triggerCatalogRevalidation();
-
-        await sessionDb.from('audit_logs').insert({
-          action: 'CREATE_PRODUCT',
-          details: { id, nameEn, categoryId },
-          timestamp: new Date().toISOString(),
-        });
-      } catch (err: any) {
-        logger.warn('SUPABASE_PRODUCT_UPSERT_WARNING', err.message);
-      }
-
-      return NextResponse.json({
-        success: true,
-        product: {
-          id,
-          nameEn,
-          nameTa,
-          categoryId,
-          image,
-          inStock,
-          searchAliases,
-          variants,
-        },
+      if (!id) return NextResponse.json({ error: 'Provide a valid product name or ID' }, { status: 400 });
+      const { data: saved, error } = await sessionDb.rpc('admin_save_product', {
+        p_id: id, p_create: true, p_variants: variants,
+        p_changes: { name_en: nameEn, name_ta: nameTa, category_id: categoryId, image, in_stock: inStock, search_aliases: searchAliases },
       });
+      if (error?.code === '23505') return NextResponse.json({ error: 'A product or variant with this identifier already exists' }, { status: 409 });
+      if (error || !saved) throw error ?? new Error('Product write unconfirmed');
+      triggerCatalogRevalidation();
+      return NextResponse.json({ success: true, product: saved });
     }
 
     // -------------------------------------------------------------------------
@@ -622,45 +449,23 @@ export async function PATCH(req: NextRequest) {
         }
         updateData.image = product.image;
       }
-      if (typeof product.inStock === 'boolean') updateData.in_stock = product.inStock;
-
-      try {
-        await sessionDb.from('products').update(updateData).eq('id', id);
-
-        if (Array.isArray(product.variants) && product.variants.length > 0) {
-          const variantsToUpsert = product.variants
-            .filter((v: any) => v && v.id)
-            .map((v: any) => {
-              const price = Math.max(0.01, Number(v.price) || 0);
-              const mrp = Math.max(price, Number(v.mrp) || price);
-              const stockQty = Math.max(0, parseInt(v.stock_qty, 10) || 0);
-              return {
-                id: v.id,
-                product_id: id,
-                label: sanitizeInput(v.label || '1 pack'),
-                price,
-                mrp,
-                stock_qty: stockQty,
-              };
-            });
-
-          if (variantsToUpsert.length > 0) {
-            await sessionDb.from('product_variants').upsert(variantsToUpsert);
-          }
-        }
-
-        triggerCatalogRevalidation();
-
-        await sessionDb.from('audit_logs').insert({
-          action: 'UPDATE_PRODUCT',
-          details: { id, updateData },
-          timestamp: new Date().toISOString(),
-        });
-      } catch (err: any) {
-        logger.warn('SUPABASE_PRODUCT_UPDATE_WARNING', err.message);
+      const variantInput = z.array(z.object({
+        id: z.uuid(), label: z.string().trim().min(1).max(150),
+        price: z.number().positive(), mrp: z.number().positive(),
+      }).refine((variant) => variant.mrp >= variant.price)).min(1).max(50).optional().safeParse(product.variants);
+      const removed = z.array(z.uuid()).max(50).optional().safeParse(product.removedVariantIds);
+      if (!variantInput.success || !removed.success) {
+        return NextResponse.json({ error: 'Check the product packs and prices' }, { status: 400 });
       }
-
-      return NextResponse.json({ success: true, product });
+      const { data: saved, error } = await sessionDb.rpc('admin_save_product', {
+        p_id: id, p_create: false, p_variants: variantInput.data?.map((variant) => ({
+          ...variant, label: sanitizeInput(variant.label),
+        })) ?? [], p_changes: updateData, p_remove: removed.data,
+      });
+      if (error?.code === '23505') return NextResponse.json({ error: 'A pack with this label already exists' }, { status: 409 });
+      if (error || !saved) throw error ?? new Error('Product write unconfirmed');
+      triggerCatalogRevalidation();
+      return NextResponse.json({ success: true, product: saved });
     }
 
     // -------------------------------------------------------------------------
@@ -672,20 +477,10 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ error: 'productId is required' }, { status: 400 });
       }
 
-      try {
-        await sessionDb.from('product_variants').delete().eq('product_id', productId);
-        await sessionDb.from('products').delete().eq('id', productId);
+      await sessionDb.from('products').delete().eq('id', productId).select('id').single().throwOnError();
 
-        triggerCatalogRevalidation();
+      triggerCatalogRevalidation();
 
-        await sessionDb.from('audit_logs').insert({
-          action: 'DELETE_PRODUCT',
-          details: { productId },
-          timestamp: new Date().toISOString(),
-        });
-      } catch (err: any) {
-        logger.warn('SUPABASE_PRODUCT_DELETE_WARNING', err.message);
-      }
 
       return NextResponse.json({ success: true, productId });
     }
@@ -709,11 +504,7 @@ export async function PATCH(req: NextRequest) {
         image = category.image;
       }
 
-      try {
-        await sessionDb.from('categories').upsert({ id, name_en: nameEn, name_ta: nameTa, image });
-      } catch (err: any) {
-        logger.warn('SUPABASE_CATEGORY_UPSERT_WARNING', err.message);
-      }
+      await sessionDb.from('categories').upsert({ id, name_en: nameEn, name_ta: nameTa, image }).throwOnError();
 
       return NextResponse.json({ success: true, category: { id, nameEn, nameTa, image } });
     }
@@ -724,11 +515,7 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ error: 'categoryId is required' }, { status: 400 });
       }
 
-      try {
-        await sessionDb.from('categories').delete().eq('id', categoryId);
-      } catch (err: any) {
-        logger.warn('SUPABASE_CATEGORY_DELETE_WARNING', err.message);
-      }
+      await sessionDb.from('categories').delete().eq('id', categoryId).select('id').single().throwOnError();
 
       return NextResponse.json({ success: true, categoryId });
     }
@@ -742,11 +529,7 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ error: 'productIds array and inStock boolean required' }, { status: 400 });
       }
 
-      try {
-        await sessionDb.from('products').update({ in_stock: inStock }).in('id', productIds);
-      } catch (err: any) {
-        logger.warn('SUPABASE_BULK_TOGGLE_WARNING', err.message);
-      }
+      await sessionDb.from('products').update({ in_stock: inStock }).in('id', productIds).throwOnError();
 
       return NextResponse.json({ success: true, productIds, inStock });
     }
@@ -783,7 +566,6 @@ export async function PATCH(req: NextRequest) {
       const adminClient = createServerAdminClient();
 
       let createdAuthUserId: string | null = null;
-      let createdRiderId: string | null = null;
 
       try {
         // Step 1: Create Supabase Auth User with auto-confirm
@@ -801,36 +583,29 @@ export async function PATCH(req: NextRequest) {
 
         createdAuthUserId = authData.user.id;
 
-        // Step 2: Insert into public.riders
-        const { data: riderRow, error: riderError } = await adminClient
-          .from('riders')
-          .insert({
-            user_id: createdAuthUserId,
-            username: cleanUsername,
-            full_name: fullName.trim(),
-            phone: `+91-${cleanPhone}`,
-            vehicle_info: vehicleInfo ? sanitizeInput(vehicleInfo) : 'Hero Splendor',
-            is_active: true,
-          })
-          .select('id')
-          .single();
-
-        if (riderError || !riderRow) {
-          throw new Error(`Rider table insert failed: ${riderError?.message}`);
-        }
-
-        createdRiderId = riderRow.id;
-
-        // Step 3: Insert into public.user_roles (role = rider)
-        const { error: roleError } = await adminClient
-          .from('user_roles')
-          .insert({
-            user_id: createdAuthUserId,
-            role: 'rider',
-          });
-
-        if (roleError) {
-          throw new Error(`User roles insert failed: ${roleError?.message}`);
+        const { data: createdRiderId, error: provisionError } = await adminClient.rpc('provision_rider_profile', {
+          p_user_id: createdAuthUserId,
+          p_username: cleanUsername,
+          p_full_name: fullName.trim(),
+          p_phone: `+91-${cleanPhone}`,
+          p_vehicle_info: vehicleInfo ? sanitizeInput(vehicleInfo) : 'Hero Splendor',
+        });
+        if (provisionError || !createdRiderId) {
+          const rejected = ['22023', '23503', '23505', '23514', 'PGRST202'].includes(provisionError?.code ?? '');
+          if (rejected) {
+            const { error: cleanupError } = await adminClient.auth.admin.deleteUser(createdAuthUserId);
+            if (cleanupError) {
+              logger.error('ADMIN_RIDER_CLEANUP_FAILED', 'Could not remove unprovisioned Auth user', {
+                userId: createdAuthUserId,
+              });
+            }
+          } else {
+            // A connection failure can hide a committed write. Keep the account for reconciliation.
+            logger.error('ADMIN_RIDER_PROVISION_UNCERTAIN', 'Rider provisioning requires reconciliation', {
+              userId: createdAuthUserId,
+            });
+          }
+          return NextResponse.json({ error: 'Could not confirm rider provisioning' }, { status: 503 });
         }
 
         logger.info('ADMIN_RIDER_CREATED', `Created rider ${cleanUsername} (${createdRiderId})`);
@@ -845,16 +620,8 @@ export async function PATCH(req: NextRequest) {
           },
         });
       } catch (err: any) {
-        // Compensating Transaction / Rollback
-        logger.error('ADMIN_CREATE_RIDER_ROLLBACK', err.message);
-        if (createdRiderId) {
-          await adminClient.from('riders').delete().eq('id', createdRiderId);
-        }
-        if (createdAuthUserId) {
-          await adminClient.from('user_roles').delete().eq('user_id', createdAuthUserId);
-          await adminClient.auth.admin.deleteUser(createdAuthUserId);
-        }
-        return NextResponse.json({ error: 'Failed to create rider account. Changes rolled back.' }, { status: 500 });
+        logger.error('ADMIN_RIDER_PROVISION_FAILED', 'Rider provisioning failed', { userId: createdAuthUserId });
+        return NextResponse.json({ error: 'Could not confirm rider provisioning' }, { status: 503 });
       }
     }
 
@@ -927,83 +694,77 @@ export async function POST(req: NextRequest) {
   const sessionDb = auth.supabase;
 
   try {
-    const body = await req.json();
-    const rows: CsvRowPayload[] = Array.isArray(body) ? body : body.rows;
-
-    if (!Array.isArray(rows) || rows.length === 0) {
-      return NextResponse.json({ error: 'Rows array required' }, { status: 400 });
+    const body = await readRequestJson(req);
+    if (body instanceof NextResponse) return body;
+    const parsed = CsvBodySchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Expected 1–500 valid inventory rows' }, { status: 400 });
     }
-
     let updatedCount = 0;
     let autoDisabledCount = 0;
+    let skippedCount = 0;
+    let failedCount = 0;
 
-    for (const row of rows) {
-      const queryName = (row.itemNameOrId || '').trim();
-      if (!queryName) continue;
-
-      // 1. Find product by id or case-insensitive name_en
-      const { data: matchedProducts } = await sessionDb
-        .from('products')
-        .select('id, name_en')
-        .or(`id.eq.${queryName},name_en.ilike.%${queryName}%`)
-        .limit(1);
-
-      if (!matchedProducts || matchedProducts.length === 0) continue;
-      const product = matchedProducts[0];
-
-      // 2. Find matching variant by label or default
-      const { data: variants } = await sessionDb
-        .from('product_variants')
-        .select('*')
-        .eq('product_id', product.id);
-
-      let targetVariant = null;
-      if (variants && variants.length > 0) {
-        if (row.variantLabel) {
-          targetVariant = variants.find((v: any) =>
-            v.label.toLowerCase().includes((row.variantLabel || '').toLowerCase())
-          );
+    for (const row of parsed.data) {
+      const lookup = sessionDb.from('products').select('id');
+      const { data: byId, error: idError } = await lookup.eq('id', row.itemNameOrId).maybeSingle();
+      if (idError) {
+        failedCount++;
+        continue;
+      }
+      let product = byId;
+      if (!product && !row.itemNameOrId.includes('*')) {
+        const literal = row.itemNameOrId.replace(/[\\%_]/g, '\\$&');
+        const { data: matches, error: nameError } = await sessionDb.from('products').select('id')
+          .ilike('name_en', '%' + literal + '%').limit(2);
+        if (nameError) {
+          failedCount++;
+          continue;
         }
-        if (!targetVariant) targetVariant = variants[0];
+        if (matches?.length === 1) product = matches[0];
       }
 
-      const updatePayload: Record<string, any> = {};
-      if (typeof row.price === 'number' && row.price > 0) updatePayload.price = row.price;
-      if (typeof row.mrp === 'number' && row.mrp > 0) updatePayload.mrp = row.mrp;
-      if (typeof row.stockQty === 'number' && row.stockQty >= 0) updatePayload.stock_qty = row.stockQty;
-
-      if (targetVariant && Object.keys(updatePayload).length > 0) {
-        await sessionDb
-          .from('product_variants')
-          .update(updatePayload)
-          .eq('id', targetVariant.id);
-        updatedCount++;
+      if (!product) {
+        skippedCount++;
+        continue;
       }
 
-      // Check < 5 stock buffer rule
-      const stock = typeof row.stockQty === 'number' ? row.stockQty : targetVariant?.stock_qty;
-      if (typeof stock === 'number' && stock < 5) {
-        await sessionDb
-          .from('products')
-          .update({ in_stock: false })
-          .eq('id', product.id);
-        autoDisabledCount++;
-      } else if (typeof stock === 'number' && stock >= 5) {
-        await sessionDb
-          .from('products')
-          .update({ in_stock: true })
-          .eq('id', product.id);
+      const { data: rawVariants, error: variantError } = await sessionDb.from('product_variants')
+        .select('id, label, stock_qty').eq('product_id', product.id);
+      if (variantError) {
+        failedCount++;
+        continue;
+      }
+
+      const variants: Pick<Tables<'product_variants'>, 'id' | 'label' | 'stock_qty'>[] = rawVariants || [];
+      const label = row.variantLabel?.toLowerCase();
+      const candidates = label ? variants?.filter((variant) => variant.label.toLowerCase() === label) : variants;
+      if (candidates?.length !== 1) {
+        skippedCount++;
+        continue;
+      }
+      const target = candidates[0];
+      const changes = {
+        ...(row.price !== undefined ? { price: row.price } : {}),
+        ...(row.mrp !== undefined ? { mrp: row.mrp } : {}),
+        ...(row.stockQty !== undefined ? { stock_qty: row.stockQty } : {}),
+      };
+      if (Object.keys(changes).length > 0) {
+        const { data: available, error } = await sessionDb.rpc('admin_write_inventory', {
+          p_product_id: product.id, p_variant_id: target.id, p_changes: changes,
+        });
+        if (error) failedCount++;
+        else {
+          updatedCount++;
+          if (row.stockQty !== undefined && available === false) autoDisabledCount++;
+        }
       }
     }
 
-    // Log the sync
-    try {
-      await sessionDb.from('audit_logs').insert({
-        action: 'GAYOO_CSV_SYNC',
-        details: { updatedCount, autoDisabledCount, timestamp: new Date().toISOString() },
-        timestamp: new Date().toISOString(),
-      });
-    } catch {}
+    if (updatedCount > 0) {
+      const { error } = await sessionDb.rpc('admin_record_action', { p_action: 'CSV_INVENTORY_SYNC' });
+      if (error) logger.warn('ADMIN_SYNC_AUDIT_FAILED', 'Inventory saved without a batch action entry', { code: error.code });
+    }
 
     logger.info('GAYOO_SYNC_COMPLETED', `Gayoo POS CSV synced: ${updatedCount} updated, ${autoDisabledCount} auto-disabled`, {
       updatedCount,
@@ -1011,9 +772,11 @@ export async function POST(req: NextRequest) {
     });
 
     return NextResponse.json({
-      success: true,
+      success: failedCount === 0,
       updatedCount,
       autoDisabledCount,
+      skippedCount,
+      failedCount,
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {

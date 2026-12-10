@@ -6,13 +6,14 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const now = new Date();
 
   const categoryEntries: MetadataRoute.Sitemap = categories.map((cat) => ({
-    url: `${baseUrl}/?category=${cat.id}`,
+    url: `${baseUrl}/products?category=${encodeURIComponent(cat.id)}`,
     lastModified: now,
     changeFrequency: 'daily',
     priority: 0.8,
   }));
 
   return [
+    { url: `${baseUrl}/products` },
     {
       url: baseUrl,
       lastModified: now,

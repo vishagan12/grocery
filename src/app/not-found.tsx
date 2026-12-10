@@ -47,20 +47,22 @@ export default function NotFound() {
     e.preventDefault();
     const cleanQ = searchQuery.trim();
     if (storeContext) {
-      if (cleanQ) {
-        storeContext.dispatch({ type: 'SET_SEARCH', query: cleanQ });
-      }
-      storeContext.dispatch({ type: 'SET_PAGE', page: 'home' });
+      storeContext.dispatch({ type: 'SET_SEARCH', query: cleanQ });
+      storeContext.dispatch({ type: 'SET_CATEGORY', category: 'all' });
+      storeContext.dispatch({ type: 'SET_PAGE', page: 'products' });
+    } else {
+      router.push('/products');
     }
-    router.push(cleanQ ? `/?q=${encodeURIComponent(cleanQ)}` : '/');
   };
 
   const handleCategoryClick = (categorySlug: string) => {
     if (storeContext) {
+      storeContext.dispatch({ type: 'SET_SEARCH', query: '' });
       storeContext.dispatch({ type: 'SET_CATEGORY', category: categorySlug });
-      storeContext.dispatch({ type: 'SET_PAGE', page: 'home' });
+      storeContext.dispatch({ type: 'SET_PAGE', page: 'products' });
+    } else {
+      router.push('/products');
     }
-    router.push('/');
   };
 
   const handleGoHome = () => {
@@ -146,7 +148,7 @@ export default function NotFound() {
             <PackageSearch className="w-14 h-14 text-emerald-700 stroke-[1.75]" />
 
             {/* Floating 404 Pill */}
-            <div className="absolute -top-2.5 -right-3 bg-amber-500 text-white text-xs font-black px-2.5 py-1 rounded-full shadow-md tracking-wider">
+            <div className="absolute -top-2.5 -right-3 bg-amber-200 text-brand-forest text-xs font-black px-2.5 py-1 rounded-full shadow-md tracking-wider">
               404
             </div>
 
@@ -181,9 +183,10 @@ export default function NotFound() {
         {/* Interactive Quick-Search Bar */}
         <form onSubmit={handleSearch} className="max-w-md mx-auto mt-6 px-1 w-full box-border">
           <div className="relative flex items-center bg-white border border-slate-300 rounded-2xl p-1.5 shadow-sm focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-500/15 transition-all">
-            <Search className="w-4 h-4 text-slate-400 ml-2.5 shrink-0" />
+            <Search className="w-4 h-4 text-slate-600 ml-2.5 shrink-0" />
             <input
               type="text"
+              aria-label={currentLang === 'ta' ? 'பொருட்களைத் தேடு' : 'Search products'}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={
@@ -191,11 +194,11 @@ export default function NotFound() {
                   ? 'அரிசி, பருப்பு, எண்ணெய், பால் தேடுங்கள்...'
                   : 'Search rice, dal, oil, milk, snacks...'
               }
-              className="flex-1 w-full min-w-0 px-3 py-2 text-xs sm:text-sm outline-none bg-transparent text-slate-900 placeholder:text-slate-400 font-medium"
+              className="flex-1 w-full min-w-0 px-3 py-2 text-xs sm:text-sm outline-none bg-transparent text-slate-900 placeholder:text-slate-600 font-medium"
             />
             <button
               type="submit"
-              className="bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-extrabold text-xs sm:text-sm px-4 py-2 rounded-xl transition-all shadow-2xs shrink-0"
+              className="bg-brand-deep hover:bg-brand-forest active:scale-95 text-white font-extrabold text-xs sm:text-sm px-4 py-2 rounded-xl transition-all shadow-2xs shrink-0"
             >
               {currentLang === 'ta' ? 'தேடு' : 'Search'}
             </button>
@@ -207,7 +210,7 @@ export default function NotFound() {
           <Link
             href="/"
             onClick={handleGoHome}
-            className="w-full sm:flex-1 inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-bold text-xs sm:text-sm shadow-lg shadow-emerald-600/20 transition-all text-center box-border"
+            className="w-full sm:flex-1 inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-brand-deep hover:bg-brand-forest active:scale-[0.99] text-white font-bold text-xs sm:text-sm shadow-lg shadow-emerald-600/20 transition-all text-center box-border"
           >
             <Home className="w-4 h-4 shrink-0" />
             <span className="truncate">
@@ -244,7 +247,7 @@ export default function NotFound() {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 group-hover:scale-125 transition-transform" />
-                    <ArrowRight className="w-3 h-3 text-slate-400 group-hover:text-emerald-600 group-hover:translate-x-0.5 transition-all" />
+                    <ArrowRight className="w-3 h-3 text-slate-600 group-hover:text-emerald-600 group-hover:translate-x-0.5 transition-all" />
                   </div>
                   <p className="font-extrabold text-xs text-slate-900 group-hover:text-emerald-800 transition-colors leading-tight">
                     {currentLang === 'ta' ? aisle.titleTa : aisle.titleEn}

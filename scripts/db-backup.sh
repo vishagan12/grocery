@@ -9,11 +9,12 @@
 # =====================================================================
 
 set -euo pipefail
+umask 077
 
 # Configuration
 BACKUP_DIR="${BACKUP_DIR:-./backups}"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
-BACKUP_FILE="${BACKUP_DIR}/supabase_backup_${TIMESTAMP}.dump"
+BACKUP_FILE="${BACKUP_DIR}/supabase_backup_${TIMESTAMP}_$$.dump"
 LOG_FILE="${BACKUP_DIR}/backup.log"
 RETENTION_DAYS=30
 
@@ -32,14 +33,19 @@ if [ -z "${DATABASE_URL:-}" ] && [ -z "${PGHOST:-}" ]; then
   exit 1
 fi
 
-# Run pg_dump
+PARTIAL_FILE=$(mktemp "${BACKUP_FILE}.part.XXXXXX")
+trap 'rm -f -- "${PARTIAL_FILE}"' EXIT
+
 if [ -n "${DATABASE_URL:-}" ]; then
-  log "Dumping database from DATABASE_URL..."
-  pg_dump --clean --if-exists --no-owner --no-privileges -Fc "${DATABASE_URL}" -f "${BACKUP_FILE}"
+  set -- --dbname "${DATABASE_URL}"
 else
-  log "Dumping database from PGHOST=${PGHOST} PGDATABASE=${PGDATABASE:-postgres}..."
-  pg_dump --clean --if-exists --no-owner --no-privileges -Fc -f "${BACKUP_FILE}"
+  set --
 fi
+if ! pg_dump --format=custom --no-password --file "${PARTIAL_FILE}" "$@" || [ ! -s "${PARTIAL_FILE}" ]; then
+  log 'Backup failed. Check the PostgreSQL client, connection settings and permissions.'
+  exit 1
+fi
+mv -- "${PARTIAL_FILE}" "${BACKUP_FILE}"
 
 BACKUP_SIZE=$(ls -lh "${BACKUP_FILE}" | awk '{print $5}')
 log "Backup completed successfully: ${BACKUP_FILE} (Size: ${BACKUP_SIZE})"

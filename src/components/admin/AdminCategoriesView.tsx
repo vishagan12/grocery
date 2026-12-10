@@ -494,7 +494,7 @@ export const AdminCategoriesView: React.FC<AdminCategoriesViewProps> = ({
         title="Delete Category"
         description={
           productsInSelectedCategory > 0
-            ? `⚠️ Cannot delete "${categoryToDelete?.nameEn}" because it currently contains ${productsInSelectedCategory} products. Please reassign or delete these products first.`
+            ? `Cannot delete "${categoryToDelete?.nameEn}" because it currently contains ${productsInSelectedCategory} products. Please reassign or delete these products first.`
             : `Are you sure you want to delete the category "${categoryToDelete?.nameEn}"? This action cannot be undone.`
         }
         confirmText={productsInSelectedCategory > 0 ? 'Cannot Delete (Contains Products)' : 'Yes, Delete Category'}

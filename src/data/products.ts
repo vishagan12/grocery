@@ -1,4 +1,5 @@
 export type Variant = {
+  id?: string;
   label: string;
   price: number;
   mrp: number;

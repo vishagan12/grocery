@@ -1,5 +1,7 @@
 'use client';
 
+import { resolveVariant, type VariantSelection } from '@/lib/cartVariant';
+
 import React, { useState } from 'react';
 import { useStore } from '@/context/StoreContext';
 import { products } from '@/data/products';
@@ -27,11 +29,11 @@ export default function OrderAgainPage() {
   const [reorderedOrderId, setReorderedOrderId] = useState<string | null>(null);
 
   // Group all unique items previously ordered by user
-  const orderedItemsMap = new Map<string, { productId: string; variantIndex: number; count: number; lastOrdered: number }>();
+  const orderedItemsMap = new Map<string, VariantSelection & { productId: string; count: number; lastOrdered: number }>();
 
   state.orders.forEach((order) => {
     order.items.forEach((item) => {
-      const key = `${item.productId}-${item.variantIndex}`;
+      const key = `${item.productId}-${item.variantId ?? item.variantLabel ?? item.variantIndex}`;
       const existing = orderedItemsMap.get(key);
       if (existing) {
         existing.count += item.quantity;
@@ -40,6 +42,8 @@ export default function OrderAgainPage() {
         orderedItemsMap.set(key, {
           productId: item.productId,
           variantIndex: item.variantIndex,
+          variantLabel: item.variantLabel,
+          variantId: item.variantId,
           count: item.quantity,
           lastOrdered: order.timestamp,
         });
@@ -51,22 +55,28 @@ export default function OrderAgainPage() {
 
   const handleReorderFullOrder = (orderId: string) => {
     const order = state.orders.find((o) => o.id === orderId);
-    if (!order) return;
+    if (!order || state.catalogStatus !== 'available') return;
+    const purchasable = order.items.filter((item) => {
+      const product = state.catalog.find((entry) => entry.id === item.productId);
+      return product?.inStock && resolveVariant(product.variants, item);
+    });
+    if (!purchasable.length) {
+      showToast('The packs from this order are currently unavailable.');
+      return;
+    }
 
-    order.items.forEach((item) => {
+    purchasable.forEach((item) => {
       dispatch({
         type: 'ADD_TO_CART',
-        productId: item.productId,
-        variantIndex: item.variantIndex,
-        quantity: item.quantity,
+        ...item,
       });
     });
 
     setReorderedOrderId(orderId);
     showToast(
       lang === 'ta'
-        ? `${order.items.length} பொருட்கள் கூடையில் சேர்க்கப்பட்டன`
-        : `Added ${order.items.length} items from order ${order.id} to cart`
+        ? `${purchasable.length} பொருட்கள் கூடையில் சேர்க்கப்பட்டன`
+        : `Added ${purchasable.length} items from order ${order.id} to cart`
     );
 
     setTimeout(() => {
@@ -75,17 +85,18 @@ export default function OrderAgainPage() {
     }, 450);
   };
 
-  const handleAddSingleItem = (productId: string, variantIndex: number) => {
+  const handleAddSingleItem = (item: VariantSelection & { productId: string }) => {
+    const productId = item.productId;
+    if (state.catalogStatus !== 'available') return;
+    const selected = state.catalog.find((product) => product.id === productId);
+    if (!selected?.inStock || !resolveVariant(selected.variants, item)) return;
     dispatch({
       type: 'ADD_TO_CART',
-      productId,
-      variantIndex,
+      ...item,
       quantity: 1,
     });
 
-    const catalogList = state.catalog && state.catalog.length > 0 ? state.catalog : products;
-    const prod = catalogList.find((p) => p.id === productId) || products.find((p) => p.id === productId);
-    const prodName = prod ? (lang === 'ta' ? prod.nameTa : prod.nameEn) : 'Item';
+    const prodName = lang === 'ta' ? selected.nameTa : selected.nameEn;
 
     showToast(lang === 'ta' ? `${prodName} கூடையில் சேர்க்கப்பட்டது` : `Added ${prodName} to cart`);
   };
@@ -109,7 +120,7 @@ export default function OrderAgainPage() {
           <button
             type="button"
             onClick={() => dispatch({ type: 'SET_PAGE', page: 'products' })}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-brand-primary hover:bg-brand-highlight text-white px-8 py-3.5 rounded-2xl font-black text-sm shadow-md shadow-emerald-700/20 active:scale-98 transition-all"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-brand-deep hover:bg-brand-forest text-white px-8 py-3.5 rounded-2xl font-black text-sm shadow-md shadow-emerald-700/20 active:scale-98 transition-all"
           >
             <ShoppingBag className="w-4 h-4" />
             <span>{lang === 'ta' ? 'ஷாப்பிங் செய்ய தொடங்கு' : 'Start Shopping Now'}</span>
@@ -146,7 +157,7 @@ export default function OrderAgainPage() {
             <button
               type="button"
               onClick={() => dispatch({ type: 'SET_PAGE', page: 'orders' })}
-              className="inline-flex items-center gap-1.5 bg-brand-primary hover:bg-brand-highlight text-white px-4 py-2 rounded-xl text-xs font-black shadow-xs active:scale-98 transition-all"
+              className="inline-flex items-center gap-1.5 bg-brand-deep hover:bg-brand-forest text-white px-4 py-2 rounded-xl text-xs font-black shadow-xs active:scale-98 transition-all"
             >
               <Receipt className="w-3.5 h-3.5" />
               <span>{lang === 'ta' ? 'லைவ் டிராக்கிங்' : 'Track Active'}</span>
@@ -169,7 +180,7 @@ export default function OrderAgainPage() {
 
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
               {uniquePastItems.map((pastItem) => {
-                const catalogList = state.catalog && state.catalog.length > 0 ? state.catalog : products;
+                const catalogList = state.catalog;
                 const prod = catalogList.find((p) => p.id === pastItem.productId) || products.find((p) => p.id === pastItem.productId);
                 if (!prod) return null;
                 const variant = prod.variants[pastItem.variantIndex] || prod.variants[0];
@@ -204,7 +215,7 @@ export default function OrderAgainPage() {
                       </span>
                       <button
                         type="button"
-                        onClick={() => handleAddSingleItem(pastItem.productId, pastItem.variantIndex)}
+                        onClick={() => handleAddSingleItem(pastItem)}
                         className="inline-flex items-center gap-1 bg-brand-mint hover:bg-brand-primary text-brand-highlight hover:text-white border border-apple/30 px-2.5 py-1 rounded-xl text-xs font-black transition-all active:scale-95 shadow-2xs"
                       >
                         <Plus className="w-3.5 h-3.5" />
@@ -295,7 +306,7 @@ export default function OrderAgainPage() {
                         type="button"
                         onClick={() => handleReorderFullOrder(order.id)}
                         disabled={isReordering}
-                        className="inline-flex items-center gap-2 bg-brand-primary hover:bg-brand-highlight text-white px-5 py-2.5 rounded-2xl font-black text-xs transition-all shadow-md shadow-emerald-700/20 active:scale-98"
+                        className="inline-flex items-center gap-2 bg-brand-deep hover:bg-brand-forest text-white px-5 py-2.5 rounded-2xl font-black text-xs transition-all shadow-md shadow-emerald-700/20 active:scale-98"
                       >
                         <RotateCcw className={`w-3.5 h-3.5 ${isReordering ? 'animate-spin' : ''}`} />
                         <span>{lang === 'ta' ? 'அனைத்தையும் மீண்டும் ஆர்டர் செய்' : 'Reorder Entire Order'}</span>
@@ -315,14 +326,15 @@ export default function OrderAgainPage() {
                   {/* Items Grid in this Order */}
                   <div className="py-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
                     {order.items.map((item) => {
-                      const catalogList = state.catalog && state.catalog.length > 0 ? state.catalog : products;
+                      const catalogList = state.catalog;
                       const product = catalogList.find((p) => p.id === item.productId) || products.find((p) => p.id === item.productId);
                       if (!product) return null;
-                      const variant = product.variants[item.variantIndex] || product.variants[0];
+                      const variant = resolveVariant(product.variants, item);
+                      if (!variant) return null;
 
                       return (
                         <div
-                          key={`${order.id}-${item.productId}-${item.variantIndex}`}
+                          key={`${order.id}-${item.productId}-${item.variantId ?? item.variantLabel ?? item.variantIndex}`}
                           className="bg-slate-50/70 rounded-2xl p-2.5 border border-slate-200/70 flex items-center justify-between gap-2.5"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
@@ -347,7 +359,7 @@ export default function OrderAgainPage() {
                           </div>
                           <button
                             type="button"
-                            onClick={() => handleAddSingleItem(item.productId, item.variantIndex)}
+                            onClick={() => handleAddSingleItem(item)}
                             className="w-7 h-7 rounded-lg bg-white hover:bg-brand-primary text-slate-700 hover:text-white border border-slate-200 flex items-center justify-center transition-colors shrink-0 shadow-2xs"
                             title="Add single item to cart"
                           >

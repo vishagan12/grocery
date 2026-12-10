@@ -164,7 +164,7 @@ export const RiderHistoryView: React.FC<RiderHistoryViewProps> = ({
               : 'text-[#475569] hover:text-[#0F172A]'
           }`}
         >
-          {lang === 'ta' ? 'முன்பணம் UPI' : 'Prepaid UPI'}
+          UPI
         </button>
       </div>
 
@@ -243,7 +243,7 @@ export const RiderHistoryView: React.FC<RiderHistoryViewProps> = ({
                             isCOD ? 'bg-[#FFDCC3] text-[#2F1500]' : 'bg-[#97F5CC] text-[#002115]'
                           }`}
                         >
-                          {isCOD ? `COD ₹${ord.total}` : 'UPI PAID'}
+                          {ord.paymentStatus === 'paid' ? 'Paid' : isCOD ? `COD ₹${ord.total}` : 'Payment pending'}
                         </span>
                       </div>
 

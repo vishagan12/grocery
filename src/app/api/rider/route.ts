@@ -1,8 +1,9 @@
+import { readRequestJson } from '@/lib/requestBody';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { logger, handleApiError } from '@/lib/logger';
 import { products as fallbackCatalog } from '@/data/products';
-import { parseDeliverySlot, applyOrderOverlay } from '@/lib/order-utils';
+import { parseDeliverySlot, orderBagCode } from '@/lib/order-utils';
 import { requireRider } from '@/lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
@@ -11,7 +12,6 @@ const RiderPatchSchema = z.object({
   action: z.enum(['CHANGE_PASSWORD', 'UPDATE_STATUS']).optional(),
   orderId: z.string().min(1).optional(),
   status: z.number().int().min(0).max(4).optional(),
-  paymentStatus: z.enum(['pending', 'paid', 'failed', 'cancelled']).optional(),
   paymentCollectedMethod: z.string().max(50).optional(),
   newPassword: z.string().min(6).max(100).optional(),
 });
@@ -27,37 +27,33 @@ export async function GET(req: NextRequest) {
 
   try {
     const { searchParams } = new URL(req.url);
+    const rider = {
+      id: riderProfile.id, name: riderProfile.full_name, username: riderProfile.username,
+      phone: riderProfile.phone, vehicle: riderProfile.vehicle_info,
+    };
+    if (searchParams.get('profile') === '1') {
+      return NextResponse.json({ rider }, { headers: { 'Cache-Control': 'private, no-store' } });
+    }
     const rawCode = (searchParams.get('code') || searchParams.get('id') || '').trim();
     const tab = searchParams.get('tab') || 'all'; // 'ready', 'active', 'delivered', 'all'
 
     // If no code provided, fetch orders list strictly assigned to this rider
     if (!rawCode) {
-      let query = sessionDb
-        .from('orders')
-        .select('*, order_items(*)')
+      const assigned = () => sessionDb.from('orders').select('*, order_items(*)', { count: 'exact' })
         .eq('assigned_rider_id', riderProfile.id)
-        .order('created_at', { ascending: false })
-        .limit(30);
-
-      if (tab === 'ready') {
-        query = query.in('status', [0, 1]);
-      } else if (tab === 'active') {
-        query = query.eq('status', 2);
-      } else if (tab === 'delivered') {
-        query = query.eq('status', 3);
-      } else {
-        query = query.in('status', [0, 1, 2, 3]);
+        .order('created_at', { ascending: false }).order('id');
+      const [current, history] = await Promise.all([
+        tab === 'delivered' ? null : assigned()
+          .in('status', tab === 'ready' ? [0, 1] : tab === 'active' ? [2] : [0, 1, 2]).range(0, 999),
+        tab === 'all' || tab === 'delivered' ? assigned().eq('status', 3).limit(30) : null,
+      ]);
+      if (current?.error || history?.error || (current?.count ?? 0) > (current?.data?.length ?? 0)) {
+        return NextResponse.json({ error: 'Assignments unavailable' }, { status: 503 });
       }
+      const rawOrders = [...(current?.data ?? []), ...(history?.data ?? [])];
 
-      const { data: rawOrders, error: readyError } = await query;
-      if (readyError) {
-        throw readyError;
-      }
-
-      const rawWithOverlay = (rawOrders || []).map(applyOrderOverlay);
-
-      const mappedOrders = rawWithOverlay.map((o: any) => {
-        const { slot, riderName: parsedName, riderPhone: parsedPhone } = parseDeliverySlot(o.delivery_slot);
+      const mappedOrders = (rawOrders ?? []).map((o: any) => {
+        const { slot } = parseDeliverySlot(o.delivery_slot);
         return {
           id: o.id,
           customerName: o.customer_name || 'Customer',
@@ -75,8 +71,8 @@ export async function GET(req: NextRequest) {
           recipientName: o.recipient_name || undefined,
           recipientPhone: o.recipient_phone || undefined,
           assignedRiderId: o.assigned_rider_id,
-          assignedRiderName: o.assigned_rider_name || parsedName || riderProfile.full_name,
-          assignedRiderPhone: o.assigned_rider_phone || parsedPhone || riderProfile.phone,
+          assignedRiderName: riderProfile.full_name,
+          assignedRiderPhone: riderProfile.phone,
           createdAt: o.created_at || new Date().toISOString(),
           itemCount: Array.isArray(o.order_items) ? o.order_items.length : 1,
         };
@@ -84,27 +80,30 @@ export async function GET(req: NextRequest) {
 
       return NextResponse.json({
         orders: mappedOrders,
-        rider: {
-          id: riderProfile.id,
-          name: riderProfile.full_name,
-          username: riderProfile.username,
-          phone: riderProfile.phone,
-          vehicle: riderProfile.vehicle_info || 'Hero Splendor',
-        },
+        rider,
       });
     }
 
-    // Specific order lookup by code
-    const cleanDigits = rawCode.replace(/\D/g, '');
-    const cleanQuery = cleanDigits.length >= 4 ? cleanDigits : rawCode.replace('#', '').trim();
+    let orderId = rawCode;
+    if (/^\d{4}$/.test(rawCode) && !searchParams.has('id')) {
+      const { data: active, error } = await sessionDb.from('orders').select('id')
+        .eq('assigned_rider_id', riderProfile.id).in('status', [0, 1, 2]).limit(201);
+      if (error) throw error;
+      const matches = (active ?? []).filter((order: { id: string }) => orderBagCode(order.id) === rawCode);
+      if ((active?.length ?? 0) > 200 || matches.length > 1) {
+        return NextResponse.json({ error: 'Bag code is ambiguous. Open the order from your assignments.' }, { status: 409 });
+      }
+      if (matches.length === 0) {
+        return NextResponse.json({ error: 'No active assignment has that bag code' }, { status: 404 });
+      }
+      orderId = matches[0].id;
+    }
 
-    // Fetch order matching code strictly assigned to this rider
     const { data: matchedOrders, error } = await sessionDb
       .from('orders')
       .select('*, order_items(*)')
       .eq('assigned_rider_id', riderProfile.id)
-      .ilike('id', `%${cleanQuery}%`)
-      .order('created_at', { ascending: false })
+      .eq('id', orderId)
       .limit(1);
 
     if (error) {
@@ -118,7 +117,7 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const orderRow = applyOrderOverlay(matchedOrders[0]);
+    const orderRow = matchedOrders[0];
     const { slot } = parseDeliverySlot(orderRow.delivery_slot);
 
     // Fetch catalog names only for items in this specific order (prevents full-table scan)
@@ -192,14 +191,15 @@ export async function PATCH(req: NextRequest) {
   const { supabase: sessionDb, riderProfile } = auth;
 
   try {
-    const rawBody = await req.json();
+    const rawBody = await readRequestJson(req);
+    if (rawBody instanceof NextResponse) return rawBody;
     const parsed = RiderPatchSchema.safeParse(rawBody);
     if (!parsed.success) {
       const issueMsg = parsed.error.issues[0]?.message || 'Invalid payload format';
       return NextResponse.json({ error: issueMsg, issues: parsed.error.format() }, { status: 400 });
     }
     const body = parsed.data;
-    const { action, orderId, status, paymentStatus, paymentCollectedMethod, newPassword } = body;
+    const { action, orderId, status, paymentCollectedMethod, newPassword } = body;
 
     // Self-service password change for rider
     if (action === 'CHANGE_PASSWORD') {
@@ -212,7 +212,7 @@ export async function PATCH(req: NextRequest) {
       });
 
       if (pwErr) {
-        return NextResponse.json({ error: pwErr.message }, { status: 400 });
+        return NextResponse.json({ error: 'Could not update password' }, { status: 400 });
       }
 
       logger.info('RIDER_PASSWORD_CHANGED', `Rider ${riderProfile.username} updated password`);
@@ -228,28 +228,14 @@ export async function PATCH(req: NextRequest) {
     const { data: rpcResult, error: rpcError } = await sessionDb.rpc('rider_update_order_status', {
       p_order_id: orderId,
       p_new_status: status,
-      p_payment_status: paymentStatus || (status === 3 ? 'paid' : null),
+      p_payment_status: status === 3 && paymentCollectedMethod === 'cash' ? 'paid' : null,
     });
 
     if (rpcError) {
-      logger.error('RIDER_RPC_UPDATE_FAILED', rpcError.message, { orderId, status });
-      return NextResponse.json({ error: rpcError.message || 'Failed to update order status' }, { status: 400 });
+      logger.warn('RIDER_RPC_UPDATE_FAILED', 'Failed to update order status', { code: rpcError.code });
+      if (rpcError.code === '42501') return NextResponse.json({ error: 'Assigned order unavailable' }, { status: 403 });
+      return NextResponse.json({ error: 'Failed to update order status' }, { status: 400 });
     }
-
-    // Audit log without customer PII
-    try {
-      await sessionDb.from('audit_logs').insert({
-        action: status === 2 ? 'RIDER_START_RIDE' : status === 3 ? 'RIDER_DELIVERED' : 'RIDER_STATUS_UPDATE',
-        details: {
-          orderId,
-          newStatus: status,
-          riderId: riderProfile.id,
-          paymentCollectedMethod: paymentCollectedMethod || null,
-          timestamp: new Date().toISOString(),
-        },
-        timestamp: new Date().toISOString(),
-      });
-    } catch {}
 
     logger.info('RIDER_ORDER_STATUS_UPDATED', `Rider ${riderProfile.username} updated order ${orderId} to ${status}`, {
       orderId,
@@ -260,7 +246,7 @@ export async function PATCH(req: NextRequest) {
       success: true,
       orderId,
       status,
-      paymentStatus: rpcResult?.payment_status || (status === 3 ? 'paid' : 'pending'),
+      paymentStatus: rpcResult?.payment_status || 'pending',
     });
   } catch (err: any) {
     logger.error('RIDER_PATCH_FAILED', 'Failed to update rider order status', { error: err.message });

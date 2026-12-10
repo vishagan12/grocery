@@ -60,7 +60,7 @@ const INITIAL_BANNERS: BannerItem[] = [
   },
   {
     id: 'b-03',
-    title: '⚡ K.Pudur & Tallakulam Free Delivery on Orders Over ₹499!',
+    title: 'K.Pudur & Tallakulam Free Delivery on Orders Over ₹499!',
     subtitleTa: 'ரூ.499க்கு மேல் வாங்கும் பொருட்களுக்கு இலவச டெலிவரி',
     badgeText: 'LIMITED PERIOD',
     placement: 'top_strip',

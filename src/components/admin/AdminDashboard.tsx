@@ -1,5 +1,6 @@
 'use client';
 
+import { shopHour } from '@/lib/shopDate';
 import React, { useMemo } from 'react';
 import {
   TrendingUp,
@@ -54,6 +55,7 @@ export interface AdminOrderData {
   isForSomeoneElse?: boolean;
   recipientName?: string;
   recipientPhone?: string;
+  assignedRiderId?: string;
   assignedRiderName?: string;
   assignedRiderPhone?: string;
   items: AdminOrderItem[];
@@ -99,10 +101,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
     for (const o of orders) {
       totalSales += o.total;
-      if (o.paymentMethod === 'upi') {
+      if (o.paymentMethod === 'upi' && o.paymentStatus === 'paid') {
         upiSales += o.total;
         upiCount++;
-      } else {
+      } else if (o.paymentMethod === 'cod' && o.paymentStatus === 'pending' && o.status !== 4) {
         codSales += o.total;
         codCount++;
       }
@@ -130,19 +132,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Hourly / Velocity Activity Mock from Real Orders (grouped into 4 fulfillment windows)
   const fulfillmentWindows = useMemo(() => {
     const morning = orders.filter((o) => {
-      const h = new Date(o.createdAt).getHours();
+      const h = shopHour(o.createdAt);
       return h >= 6 && h < 12;
     }).length;
     const afternoon = orders.filter((o) => {
-      const h = new Date(o.createdAt).getHours();
+      const h = shopHour(o.createdAt);
       return h >= 12 && h < 16;
     }).length;
     const evening = orders.filter((o) => {
-      const h = new Date(o.createdAt).getHours();
+      const h = shopHour(o.createdAt);
       return h >= 16 && h < 20;
     }).length;
     const night = orders.filter((o) => {
-      const h = new Date(o.createdAt).getHours();
+      const h = shopHour(o.createdAt);
       return h >= 20 || h < 6;
     }).length;
 
@@ -322,16 +324,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div className="lg:col-span-2 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <StatCard
-              label="Today's Total Sales"
+              label="Sales in current order view"
               value={`₹${metrics.totalSales.toLocaleString('en-IN')}`}
               icon={<IndianRupee className="w-4 h-4 text-[#143B0D]" />}
-              subtext={`${orders.length} total orders placed today`}
+              subtext={`${orders.length} orders in this view`}
             />
             <StatCard
               label="UPI Online Settled"
               value={`₹${metrics.upiSales.toLocaleString('en-IN')}`}
               icon={<CreditCard className="w-4 h-4 text-[#047857]" />}
-              subtext={`${metrics.upiCount} paid via dynamic UPI QR`}
+              subtext={`${metrics.upiCount} orders marked paid`}
             />
             <StatCard
               label="COD Cash Collect"
@@ -391,7 +393,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-2xs flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <h3 className="text-sm font-bold text-slate-900 tracking-tight">Today&apos;s Order Velocity</h3>
+              <h3 className="text-sm font-bold text-slate-900 tracking-tight">Order activity in current view</h3>
               <span className="text-[10px] font-mono font-bold text-[#143B0D] bg-[#F1F9EC] px-2 py-0.5 rounded">
                 EXPRESS 3 KM
               </span>

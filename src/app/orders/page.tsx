@@ -1,15 +1,8 @@
-'use client';
-
-import React, { useEffect } from 'react';
-import { useStore } from '@/context/StoreContext';
+import type { Metadata } from 'next';
 import StorefrontView from '@/components/StorefrontView';
 
-export default function OrdersRoute() {
-  const { dispatch } = useStore();
-
-  useEffect(() => {
-    dispatch({ type: 'SET_PAGE', page: 'orders' });
-  }, [dispatch]);
-
+export default function Page() {
   return <StorefrontView initialPage="orders" />;
 }
+
+export const metadata: Metadata = { robots: { index: false, follow: false } };

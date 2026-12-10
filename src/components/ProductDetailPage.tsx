@@ -1,5 +1,7 @@
 'use client';
 
+import { variantSelection } from '@/lib/cartVariant';
+
 import React, { useState, useEffect } from 'react';
 import { useStore } from '@/context/StoreContext';
 import { t } from '@/data/translations';
@@ -12,16 +14,16 @@ import { ArrowLeft, Heart } from 'lucide-react';
 export default function ProductDetailPage() {
   const { state, dispatch, getItemQuantity, isWishlisted, toggleWishlist, showToast } = useStore();
   const lang = state.lang;
-  const product = products.find((p) => p.id === state.productDetailId);
+  const catalog = state.catalog;
+  const product = catalog.find((p) => p.id === state.productDetailId);
   const [selectedVariant, setSelectedVariant] = useState(0);
   const [isThrottled, setIsThrottled] = useState(false);
 
   useEffect(() => {
-    setSelectedVariant(0);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: 'instant' });
   }, [product?.id]);
 
-  if (!product) {
+  if (!product?.variants.length) {
     return (
       <section className="py-20 text-center min-h-screen bg-[#FBF8F3]">
         <IconSearch className="w-12 h-12 text-brand-slate/30 mx-auto mb-3" />
@@ -30,7 +32,7 @@ export default function ProductDetailPage() {
         </p>
         <button
           onClick={() => dispatch({ type: 'SET_PAGE', page: 'products' })}
-          className="bg-brand-primary text-white px-8 py-3 rounded-xl font-bold touch-target shadow-sm"
+          className="bg-brand-deep text-white px-8 py-3 rounded-xl font-bold touch-target shadow-sm"
         >
           {t('shopNow', lang)}
         </button>
@@ -40,13 +42,13 @@ export default function ProductDetailPage() {
 
   const activeVariantIndex = selectedVariant < product.variants.length ? selectedVariant : 0;
   const variant = product.variants[activeVariantIndex] || product.variants[0];
-  const quantity = getItemQuantity(product.id, activeVariantIndex);
+  const quantity = getItemQuantity(product.id, activeVariantIndex, variant);
   const discount = Math.round(((variant.mrp - variant.price) / variant.mrp) * 100);
   const savings = variant.mrp - variant.price;
   const wishlisted = isWishlisted(product.id);
 
   // Frequently bought together
-  const related = products
+  const related = catalog
     .filter((p) => p.category === product.category && p.id !== product.id)
     .slice(0, 4);
 
@@ -195,10 +197,10 @@ export default function ProductDetailPage() {
                       if (isThrottled) return;
                       setIsThrottled(true);
                       setTimeout(() => setIsThrottled(false), 300);
-                      dispatch({ type: 'ADD_TO_CART', productId: product.id, variantIndex: activeVariantIndex });
+                      dispatch({ type: 'ADD_TO_CART', productId: product.id, ...variantSelection(activeVariantIndex, variant) });
                       showToast(t('addedToCart', lang));
                     }}
-                    className="w-full bg-brand-primary hover:bg-brand-highlight text-white font-black text-base sm:text-lg py-3.5 rounded-2xl transition-all shadow-md hover:shadow-lg flex items-center justify-center gap-2 active:scale-98 disabled:opacity-60"
+                    className="w-full bg-brand-deep hover:bg-brand-forest text-white font-black text-base sm:text-lg py-3.5 rounded-2xl transition-all shadow-md hover:shadow-lg flex items-center justify-center gap-2 active:scale-98 disabled:opacity-60"
                   >
                     <IconCart className="w-5 h-5 text-white" />
                     <span>{t('addToCart', lang)}</span>
@@ -218,7 +220,7 @@ export default function ProductDetailPage() {
                           dispatch({
                             type: 'UPDATE_QUANTITY',
                             productId: product.id,
-                            variantIndex: activeVariantIndex,
+                            ...variantSelection(activeVariantIndex, variant),
                             quantity: quantity - 1,
                           });
                         }}
@@ -238,7 +240,7 @@ export default function ProductDetailPage() {
                           dispatch({
                             type: 'UPDATE_QUANTITY',
                             productId: product.id,
-                            variantIndex: activeVariantIndex,
+                            ...variantSelection(activeVariantIndex, variant),
                             quantity: quantity + 1,
                           });
                         }}

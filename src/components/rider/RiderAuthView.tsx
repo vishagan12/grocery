@@ -13,14 +13,8 @@ import {
   Loader2,
 } from 'lucide-react';
 
-export interface RiderSession {
-  id: string;
-  name: string;
-  phone: string;
-  vehicle: string;
-  shiftStatus: 'active' | 'on_break';
-  loginTime: string;
-}
+import { parseRiderSession, type RiderSession } from '@/lib/staffSession';
+export type { RiderSession } from '@/lib/staffSession';
 
 export interface RiderAuthViewProps {
   onLoginSuccess: (session: RiderSession) => void;
@@ -84,14 +78,8 @@ export const RiderAuthView: React.FC<RiderAuthViewProps> = ({
         return;
       }
 
-      const session: RiderSession = {
-        id: data.rider?.id || `rider-${cleanUsername}`,
-        name: data.rider?.name || cleanUsername,
-        phone: data.rider?.phone || '',
-        vehicle: 'Two Wheeler',
-        shiftStatus: 'active',
-        loginTime: new Date().toISOString(),
-      };
+      const session = parseRiderSession(data.rider);
+      if (!session) throw new Error('Missing rider profile');
 
       try {
         sessionStorage.setItem('sas_rider_session', JSON.stringify(session));

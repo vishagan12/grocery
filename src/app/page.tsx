@@ -7,15 +7,5 @@ export const metadata: Metadata = {
 };
 
 export default function Home() {
-  return (
-    <>
-      <link
-        rel="preload"
-        as="image"
-        href="/images/hero-bundle.webp"
-        fetchPriority="high"
-      />
-      <StorefrontView />
-    </>
-  );
+  return <StorefrontView />;
 }

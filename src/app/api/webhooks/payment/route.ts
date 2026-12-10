@@ -1,3 +1,4 @@
+import { decodeRequestText, readRequestBytes } from '@/lib/requestBody';
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { createServerAdminClient } from '@/lib/serverAuth';
@@ -19,8 +20,8 @@ export async function POST(req: NextRequest) {
       requestId
     );
     return new NextResponse(
-      JSON.stringify({ error: 'Webhook processing disabled: Secret unconfigured' }),
-      { status: 500, headers: { 'Content-Type': 'application/json', 'x-request-id': requestId } }
+      JSON.stringify({ error: 'Webhook temporarily unavailable' }),
+      { status: 503, headers: { 'Content-Type': 'application/json', 'x-request-id': requestId } }
     );
   }
 
@@ -38,7 +39,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const rawBody = await req.text();
+  const rawBody = await readRequestBytes(req);
+  if (rawBody instanceof NextResponse) return rawBody;
 
   const expectedSignature = crypto
     .createHmac('sha256', webhookSecret)
@@ -65,72 +67,52 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // 2. Parse Body & Validate Structure
-  let payload: Record<string, any>;
+  let payload: Record<string, unknown>;
   try {
-    payload = JSON.parse(rawBody);
-  } catch {
-    return new NextResponse(
-      JSON.stringify({ error: 'Invalid JSON payload' }),
-      { status: 400, headers: { 'Content-Type': 'application/json', 'x-request-id': requestId } }
-    );
-  }
-
-  const eventId =
-    payload.event_id ||
-    payload.id ||
-    payload.payment_id ||
-    req.headers.get('x-webhook-id') ||
-    crypto.createHash('sha256').update(rawBody).digest('hex');
-
-  const orderId = payload.order_id || payload.orderId || payload.payload?.payment?.entity?.notes?.order_id;
-  const status = payload.status || payload.event || 'payment.captured';
-
-  // 3. Idempotent Deduplication via webhook_events using Server Admin Client (RLS bypass for webhooks)
-  try {
-    const adminClient = createServerAdminClient();
-
-    const { data: existingEvent } = await adminClient
-      .from('webhook_events')
-      .select('id, status')
-      .eq('event_id', eventId)
-      .maybeSingle();
-
-    if (existingEvent) {
-      logger.info('WEBHOOK_ALREADY_PROCESSED', `Duplicate webhook event skipped: ${eventId}`, {
-        eventId,
-        orderId,
-      }, requestId);
-
-      return NextResponse.json(
-        { status: 'already_processed', eventId },
-        { status: 200, headers: { 'x-request-id': requestId } }
-      );
+    const input: unknown = JSON.parse(decodeRequestText(rawBody));
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new Error('Invalid webhook shape');
     }
-
-    // Insert to webhook_events for replay shielding
-    await adminClient.from('webhook_events').insert({
-      event_id: eventId,
-      event_type: status,
-      payload,
-      processed_at: new Date().toISOString(),
-      status: 'processed',
-    });
-  } catch (err: unknown) {
-    logger.warn('WEBHOOK_DEDUPLICATION_TABLE_NOTICE', 'Could not record webhook event in DB table', {
-      error: err instanceof Error ? err.message : String(err),
-    }, requestId);
+    payload = input as Record<string, unknown>;
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON payload' }, { status: 400 });
   }
 
-  // 4. Return provider-neutral acknowledgment
-  logger.info('PAYMENT_WEBHOOK_VERIFIED', `Payment webhook event verified: ${eventId}`, {
-    eventId,
-    orderId,
-    status,
-  }, requestId);
+  const digest = crypto.createHash('sha256').update(rawBody).digest('hex');
+  const bounded = (input: unknown, max = 128) =>
+    typeof input === 'string' && input.trim().length > 0 && input.length <= max ? input : null;
+  const record = (input: unknown): Record<string, unknown> | undefined =>
+    input && typeof input === 'object' && !Array.isArray(input)
+      ? input as Record<string, unknown>
+      : undefined;
+  const entities = record(payload.payload);
+  const payment = record(record(entities?.payment)?.entity);
+  const order = record(record(entities?.order)?.entity);
+  const eventId = bounded(req.headers.get('x-razorpay-event-id')) ?? bounded(payload.event_id) ?? digest;
+  const status = bounded(payload.event, 100) ?? bounded(payload.status, 100) ?? 'unknown';
 
-  return NextResponse.json(
-    { received: true, eventId, status },
-    { status: 200, headers: { 'x-request-id': requestId } }
-  );
+  try {
+    // Persist a minimal receipt. Settlement requires its own verified order contract.
+    const { data: inserted, error } = await createServerAdminClient().rpc('record_payment_webhook', {
+      p_event_id: eventId,
+      p_provider: 'razorpay',
+      p_event_type: status,
+      p_payload: {
+        digest,
+        order_id: bounded(payment?.order_id) ?? bounded(order?.id) ?? bounded(payload.order_id),
+        payment_id: bounded(payment?.id) ?? bounded(payload.payment_id),
+      },
+    });
+    if (error || typeof inserted !== 'boolean') throw new Error('Webhook receipt write failed');
+
+    return NextResponse.json(
+      inserted ? { received: true, eventId, status } : { status: 'already_processed', eventId },
+      { headers: { 'x-request-id': requestId } },
+    );
+  } catch {
+    logger.warn('WEBHOOK_PERSISTENCE_FAILED', 'Could not persist verified webhook receipt', {}, requestId);
+    return NextResponse.json({ error: 'Webhook storage temporarily unavailable' }, {
+      status: 503, headers: { 'x-request-id': requestId },
+    });
+  }
 }

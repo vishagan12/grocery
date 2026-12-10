@@ -11,10 +11,8 @@ import {
   Phone,
   MessageSquare,
   Navigation,
-  QrCode,
   DollarSign,
   AlertCircle,
-  X,
   RotateCcw,
   Check,
   Package,
@@ -23,7 +21,7 @@ import {
   Banknote,
 } from 'lucide-react';
 import { RiderOrder, RiderOrderItem } from './RiderHomeView';
-import { RiderStatusStepper, SlideToConfirm, RiderStickyActionBar } from './ui/RiderPrimitives';
+import { RiderStatusStepper, DeliveryConfirmation, RiderStickyActionBar } from './ui/RiderPrimitives';
 
 export interface RiderOrderDetailViewProps {
   order: RiderOrder;
@@ -45,10 +43,9 @@ export const RiderOrderDetailView: React.FC<RiderOrderDetailViewProps> = ({
   lang = 'en',
 }) => {
   const [cashCollected, setCashCollected] = useState(order.paymentStatus === 'paid');
-  const [qrModalOpen, setQrModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [celebrationOpen, setCelebrationOpen] = useState(order.status === 3);
+  const [celebrationOpen, setCelebrationOpen] = useState(false);
 
   const bagCode = order.id.replace(/\D/g, '').slice(-4) || order.id.slice(-4);
   const isCOD = order.paymentMethod === 'cod' && order.paymentStatus !== 'paid';
@@ -350,30 +347,16 @@ export const RiderOrderDetailView: React.FC<RiderOrderDetailViewProps> = ({
                 </span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => setQrModalOpen(true)}
-                className="min-h-[48px] rounded-xl bg-white hover:bg-[#F8FAF7] text-[#0F172A] border border-[#E2E8F0] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <QrCode className="w-4 h-4 text-[#0047BF]" />
-                <span>Show UPI QR</span>
-              </button>
             </div>
           </div>
         ) : (
-          <div className="p-3.5 rounded-xl bg-[#F1F9EC] border border-[#76CA3E]/30 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-5 h-5 text-[#047857]" />
-              <div>
-                <span className="text-xs font-bold text-[#002115] block">
-                  ALREADY PAID VIA UPI • COLLECT ₹0
-                </span>
-                <span className="text-[10px] text-[#047857]">
-                  No cash collection required at doorstep
-                </span>
-              </div>
-            </div>
-            <span className="text-xs font-mono font-black text-[#047857]">₹{order.total}</span>
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+            <p className="text-xs font-bold text-slate-900">
+              {order.paymentStatus === 'paid' ? 'Payment recorded' : 'Payment pending'}
+            </p>
+            {order.paymentStatus !== 'paid' && (
+              <p className="text-xs text-slate-600 mt-1">Confirm payment with the store.</p>
+            )}
           </div>
         )}
       </section>
@@ -384,27 +367,13 @@ export const RiderOrderDetailView: React.FC<RiderOrderDetailViewProps> = ({
           <div className="flex items-center gap-2">
             <Package className="w-4 h-4 text-[#0047BF]" />
             <h3 className="text-xs font-black uppercase tracking-wider text-[#0F172A]">
-              Verify Items in Bag ({order.items?.length || 1})
+              Verify Items in Bag ({order.items?.length ?? 0})
             </h3>
           </div>
-          <span className="text-[10px] font-mono font-bold text-[#047857]">100% Bagged</span>
         </div>
 
         <div className="space-y-1.5 divide-y divide-[#E2E8F0]">
-          {(order.items && order.items.length > 0
-            ? order.items
-            : [
-                {
-                  id: 'it-1',
-                  productId: 'p-1',
-                  nameEn: 'Amman Fresh Items Pack',
-                  nameTa: 'மளிகைப் பொருட்கள்',
-                  variantLabel: '1 pack',
-                  price: order.total,
-                  quantity: 1,
-                },
-              ]
-          ).map((item, idx) => (
+          {(order.items ?? []).map((item, idx) => (
             <div key={idx} className="pt-2 first:pt-0 flex items-center justify-between text-xs">
               <div>
                 <span className="font-bold text-[#0F172A] block leading-snug">
@@ -423,54 +392,6 @@ export const RiderOrderDetailView: React.FC<RiderOrderDetailViewProps> = ({
         </div>
       </section>
 
-      {/* UPI QR Modal Overlay */}
-      {qrModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-xs w-full p-5 text-center space-y-3.5 relative shadow-2xl">
-            <button
-              onClick={() => setQrModalOpen(false)}
-              className="absolute top-3.5 right-3.5 min-w-[36px] min-h-[36px] rounded-full bg-[#F8FAF7] border border-[#E2E8F0] flex items-center justify-center text-[#475569]"
-              aria-label="Close UPI QR modal"
-            >
-              <X className="w-4 h-4" />
-            </button>
-
-            <div>
-              <h4 className="font-black text-sm text-[#0F172A]">Store UPI QR Code</h4>
-              <p className="text-[11px] text-[#475569]">Scan with GPay, PhonePe, or Paytm</p>
-            </div>
-
-            <div className="p-3 bg-[#F8FAF7] rounded-2xl border border-[#E2E8F0] inline-block">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(
-                  `upi://pay?pa=sriammansupermarket.madurai@icici&pn=Sri%20Amman%20Supermarket&am=${order.total}&cu=INR&tn=Order%20${bagCode}`
-                )}`}
-                alt="Store UPI QR"
-                width={176}
-                height={176}
-                loading="lazy"
-                className="w-44 h-44 object-contain mx-auto"
-              />
-            </div>
-
-            <div className="font-mono text-base font-black text-[#143B0D]">
-              Amount to Pay: ₹{order.total}.00
-            </div>
-
-            <button
-              onClick={() => {
-                setCashCollected(true);
-                setQrModalOpen(false);
-              }}
-              className="w-full min-h-[48px] bg-[#143B0D] hover:bg-[#1E4D12] text-white text-xs font-bold rounded-2xl transition-colors"
-            >
-              Customer Paid via QR Successfully
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Delivery Celebration Screen */}
       {celebrationOpen && (
         <div className="fixed inset-0 z-50 bg-[#143B0D] text-white flex flex-col items-center justify-center p-6 text-center animate-fadeIn">
@@ -479,7 +400,7 @@ export const RiderOrderDetailView: React.FC<RiderOrderDetailViewProps> = ({
           </div>
           <h2 className="text-2xl font-black tracking-tight">Order Delivered!</h2>
           <p className="text-xs text-[#97F5CC] mt-1 max-w-xs leading-relaxed">
-            Payment settled and logged to counter register. Excellent delivery run!
+            Delivery recorded.
           </p>
 
           <button
@@ -518,16 +439,15 @@ export const RiderOrderDetailView: React.FC<RiderOrderDetailViewProps> = ({
               START
             </span>
           </button>
-        ) : order.status === 2 ? (
-          <SlideToConfirm
+        ) : order.status === 2 || (order.status === 3 && isCOD) ? (
+          <DeliveryConfirmation
             onConfirm={handleConfirmDelivery}
             label={
               isCOD && !cashCollected
-                ? 'Slide to confirm cash & deliver'
-                : 'Slide to confirm delivery'
+                ? 'Review cash collection and delivery'
+                : order.status === 3 ? 'Confirm cash collection' : 'Review delivery'
             }
-            confirmedLabel="Delivery Confirmed & Settled"
-            disabled={submitting}
+            disabled={submitting || (order.status === 3 && !cashCollected)}
           />
         ) : (
           <button

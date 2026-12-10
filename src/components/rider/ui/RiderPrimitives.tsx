@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
+import React, { useState } from 'react';
 import {
   Bike,
   PackageCheck,
@@ -205,7 +205,7 @@ export const RiderOrderCard: React.FC<RiderOrderCardProps> = ({
             paymentMethod === 'upi' ? 'bg-[#97F5CC] text-[#002115]' : 'bg-[#FFDCC3] text-[#2F1500]'
           }`}
         >
-          {paymentMethod === 'upi' ? 'UPI PAID' : `COLLECT ₹${totalAmount}`}
+          {paymentMethod === 'upi' ? 'UPI' : `COLLECT ₹${totalAmount}`}
         </span>
       </div>
 
@@ -259,77 +259,27 @@ export const RiderOrderCard: React.FC<RiderOrderCardProps> = ({
 /* =========================================================================
    SLIDE / SWIPE TO CONFIRM BUTTON (Gloves / Outdoor usage)
 ========================================================================= */
-export interface SlideToConfirmProps {
+export interface DeliveryConfirmationProps {
   onConfirm: () => void;
   label?: string;
-  confirmedLabel?: string;
   disabled?: boolean;
 }
 
-export const SlideToConfirm: React.FC<SlideToConfirmProps> = ({
+export const DeliveryConfirmation: React.FC<DeliveryConfirmationProps> = ({
   onConfirm,
-  label = 'Slide to confirm delivery',
-  confirmedLabel = 'Confirmed & Settled',
+  label = 'Review delivery',
   disabled = false,
 }) => {
-  const [sliderPos, setSliderPos] = useState(0);
-  const [isConfirmed, setIsConfirmed] = useState(false);
-  const trackRef = useRef<HTMLDivElement>(null);
-
-  const handleTouchMove = (e: React.TouchEvent | React.MouseEvent) => {
-    if (disabled || isConfirmed || !trackRef.current) return;
-    const clientX = 'touches' in e ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
-    const rect = trackRef.current.getBoundingClientRect();
-    const maxOffset = rect.width - 56;
-    const currentOffset = Math.max(0, Math.min(clientX - rect.left - 24, maxOffset));
-
-    setSliderPos(currentOffset);
-
-    if (currentOffset >= maxOffset * 0.9) {
-      setIsConfirmed(true);
-      setSliderPos(maxOffset);
-      onConfirm();
-    }
-  };
-
-  const handleEnd = () => {
-    if (!isConfirmed) {
-      setSliderPos(0);
-    }
-  };
-
+  const [confirming, setConfirming] = useState(false);
   return (
-    <div
-      ref={trackRef}
-      onMouseMove={(e) => e.buttons === 1 && handleTouchMove(e)}
-      onMouseUp={handleEnd}
-      onTouchMove={handleTouchMove}
-      onTouchEnd={handleEnd}
-      className={`relative w-full h-14 rounded-2xl flex items-center select-none overflow-hidden transition-colors ${
-        disabled
-          ? 'bg-slate-200 opacity-60 cursor-not-allowed'
-          : isConfirmed
-          ? 'bg-[#143B0D]'
-          : 'bg-[#F1F9EC] border-2 border-[#76CA3E]'
-      }`}
-    >
-      <span
-        className={`w-full text-center text-xs sm:text-sm font-extrabold uppercase tracking-wider transition-opacity ${
-          isConfirmed ? 'text-white' : 'text-[#143B0D]'
-        }`}
-      >
-        {isConfirmed ? confirmedLabel : label}
-      </span>
-
-      {/* Handle */}
-      <div
-        style={{ transform: `translateX(${sliderPos}px)` }}
-        className={`absolute left-1 top-1 bottom-1 w-12 rounded-xl flex items-center justify-center cursor-grab active:cursor-grabbing shadow-md transition-transform duration-75 ${
-          isConfirmed ? 'bg-[#76CA3E] text-[#143B0D]' : 'bg-[#143B0D] text-white'
-        }`}
-      >
-        {isConfirmed ? <Check className="w-5 h-5 font-bold" /> : <ArrowRight className="w-5 h-5" />}
-      </div>
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" className="btn btn-secondary grow" disabled={disabled} onClick={() => {
+        if (confirming) onConfirm();
+        setConfirming(!confirming);
+      }}>
+        {confirming ? 'Confirm delivery' : label}
+      </button>
+      {confirming && <button type="button" className="btn btn-outline" onClick={() => setConfirming(false)}>Cancel</button>}
     </div>
   );
 };

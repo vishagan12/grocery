@@ -3,8 +3,9 @@
 import React, { useState } from 'react';
 import { useStore } from '@/context/StoreContext';
 import { useDialog } from '@/hooks/useDialog';
+import { supabase } from '@/lib/supabase';
 import OtpInput from '@/components/OtpInput';
-import { User, X } from 'lucide-react';
+import { Loader2, User, X } from 'lucide-react';
 
 export default function LoginModal({ onClose }: { onClose: () => void }) {
   const { state, dispatch, showToast } = useStore();
@@ -36,13 +37,7 @@ export default function LoginModal({ onClose }: { onClose: () => void }) {
       });
       const data = await res.json();
       if (!res.ok) {
-        // In local staging if SMS provider is not active, permit dev progress
-        if (data.error && (data.error.includes('provider') || data.error.includes('unsupported'))) {
-          console.warn('SMS provider not configured on staging; continuing in test mode.');
-          setStep('otp');
-        } else {
-          setErrorMsg(data.error || 'Failed to send verification code.');
-        }
+        setErrorMsg(data.error || 'Failed to send verification code.');
       } else {
         setStep('otp');
       }
@@ -54,7 +49,7 @@ export default function LoginModal({ onClose }: { onClose: () => void }) {
   };
 
   const verifyOtp = async (code: string) => {
-    if (code.length < 4) return;
+    if (loading || code.length !== 6) return;
     setErrorMsg('');
     setLoading(true);
 
@@ -69,21 +64,17 @@ export default function LoginModal({ onClose }: { onClose: () => void }) {
         }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        // Fallback for staging simulation if SMS gateway credentials aren't hooked yet
-        if (data.error && (data.error.includes('provider') || data.error.includes('not configured'))) {
-          setStep('name');
-        } else {
-          setErrorMsg(data.error || 'Invalid OTP code. Please check and try again.');
-        }
+      if (!res.ok || !data.success || !data.user?.id) {
+        setErrorMsg(data.error || 'Invalid verification code.');
       } else {
         if (data.user?.name && data.user.name !== 'Customer') {
           // Returning customer already has name registered
           dispatch({
             type: 'SET_LOGIN',
+            userId: data.user.id,
             phone: `+91-${phone}`,
             name: data.user.name,
-            dob: data.user.dob || '12 Dec 2006',
+            dob: data.user.dob || '',
             loggedIn: true,
           });
           showToast(lang === 'ta' ? `வரவேற்கிறோம், ${data.user.name}!` : `Welcome back, ${data.user.name}!`);
@@ -105,7 +96,7 @@ export default function LoginModal({ onClose }: { onClose: () => void }) {
     if (!finalName) return;
     const finalPhone = `+91-${phone}`;
 
-    let formattedDob = '12 Dec 2006';
+    let formattedDob = '';
     if (dob) {
       try {
         const d = new Date(dob);
@@ -124,26 +115,21 @@ export default function LoginModal({ onClose }: { onClose: () => void }) {
     }
 
     setLoading(true);
+    let userId: string;
     try {
-      await fetch('/api/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'verify-phone-otp',
-          phone,
-          otp: otpDigits.join('') || '000000',
-          name: finalName,
-          dob: formattedDob,
-        }),
-      });
+      const { data, error } = await supabase.auth.updateUser({ data: { full_name: finalName, dob: formattedDob } });
+      if (error || !data.user) throw new Error('Profile update failed');
+      userId = data.user.id;
     } catch {
-      // Continue locally even if network hiccups
+      setErrorMsg(lang === 'ta' ? 'சேமிக்க முடியவில்லை. மீண்டும் முயலவும்.' : 'Could not save your profile. Please try again.');
+      return;
     } finally {
       setLoading(false);
     }
 
     dispatch({
       type: 'SET_LOGIN',
+      userId,
       phone: finalPhone,
       name: finalName,
       dob: formattedDob,
@@ -200,8 +186,8 @@ export default function LoginModal({ onClose }: { onClose: () => void }) {
               : 'Please enter your name to customize your grocery profile.'
             : step === 'otp'
             ? lang === 'ta'
-              ? `+91 ${phone} க்கு அனுப்பப்பட்ட OTP ஐ உள்ளிடவும் (எந்த எண்ணும் ஏற்கப்படும்)`
-              : `Enter the OTP sent to +91 ${phone} (any digits accepted)`
+              ? `+91 ${phone} க்கு அனுப்பப்பட்ட OTP ஐ உள்ளிடவும்`
+              : `Enter the OTP sent to +91 ${phone}`
             : lang === 'ta'
             ? 'உங்கள் மொபைல் எண்ணை உள்ளிட்டு விரைவாக உள்நுழையுங்கள்'
             : 'Enter your phone number to access saved addresses and express checkout.'}
@@ -240,7 +226,7 @@ export default function LoginModal({ onClose }: { onClose: () => void }) {
             </div>
 
             <button type="submit" disabled={phone.length < 10 || loading} className="btn btn-primary btn-lg btn-block flex items-center justify-center gap-2">
-              {loading && <span className="animate-spin text-sm">⏳</span>}
+              {loading && <Loader2 aria-hidden="true" className="h-4 w-4 motion-safe:animate-spin" />}
               <span>{lang === 'ta' ? 'OTP அனுப்பவும்' : 'Continue'}</span>
             </button>
           </form>
@@ -261,8 +247,8 @@ export default function LoginModal({ onClose }: { onClose: () => void }) {
               <OtpInput length={6} value={otpDigits} onChange={setOtpDigits} onComplete={verifyOtp} />
             </fieldset>
 
-            <button type="submit" disabled={otpDigits.join('').length < 4 || loading} className="btn btn-primary btn-lg btn-block flex items-center justify-center gap-2">
-              {loading && <span className="animate-spin text-sm">⏳</span>}
+            <button type="submit" disabled={otpDigits.join('').length !== 6 || loading} className="btn btn-primary btn-lg btn-block flex items-center justify-center gap-2">
+              {loading && <Loader2 aria-hidden="true" className="h-4 w-4 motion-safe:animate-spin" />}
               <span>{lang === 'ta' ? 'சரிபார்க்கவும்' : 'Verify & Continue'}</span>
             </button>
           </form>
@@ -303,7 +289,7 @@ export default function LoginModal({ onClose }: { onClose: () => void }) {
               />
             </div>
 
-            <button type="submit" disabled={!name.trim()} className="btn btn-primary btn-lg btn-block">
+            <button type="submit" disabled={!name.trim() || loading} className="btn btn-primary btn-lg btn-block">
               {lang === 'ta' ? 'உள்நுழையவும்' : 'Complete & Log In'}
             </button>
           </form>

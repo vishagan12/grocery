@@ -4,7 +4,8 @@
  * Runs weekly pg_dump and manages local backup retention.
  */
 
-const { execSync } = require('child_process');
+const { spawnSync } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -18,6 +19,7 @@ function runBackup() {
 
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const targetFile = path.join(BACKUP_DIR, `supabase_backup_${timestamp}.dump`);
+  const partialFile = `${targetFile}.${randomUUID()}.part`;
   const logFile = path.join(BACKUP_DIR, 'backup.log');
 
   const log = (msg) => {
@@ -36,14 +38,16 @@ function runBackup() {
   }
 
   try {
-    const dumpCmd = dbUrl
-      ? `pg_dump --clean --if-exists --no-owner --no-privileges -Fc "${dbUrl}" -f "${targetFile}"`
-      : `pg_dump --clean --if-exists --no-owner --no-privileges -Fc -f "${targetFile}"`;
-
-    log(`Executing pg_dump...`);
-    execSync(dumpCmd, { stdio: 'inherit' });
-
-    const stats = fs.statSync(targetFile);
+    fs.closeSync(fs.openSync(partialFile, 'wx', 0o600));
+    const args = ['--format=custom', '--no-password', '--file', partialFile];
+    if (dbUrl) args.push('--dbname', dbUrl);
+    const result = spawnSync('pg_dump', args, { stdio: 'ignore' });
+    if (result.error || result.status !== 0) {
+      throw new Error(`pg_dump failed (${result.error?.code || result.signal || result.status})`);
+    }
+    const stats = fs.statSync(partialFile);
+    if (!stats.size) throw new Error('pg_dump returned an empty archive');
+    fs.renameSync(partialFile, targetFile);
     const sizeMb = (stats.size / (1024 * 1024)).toFixed(2);
     log(`Backup created successfully: ${targetFile} (${sizeMb} MB)`);
 
@@ -63,7 +67,9 @@ function runBackup() {
     }
   } catch (err) {
     log(`Backup failed: ${err.message}`);
-    process.exit(1);
+    process.exitCode = 1;
+  } finally {
+    fs.rmSync(partialFile, { force: true });
   }
 }
 

@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { useStore } from '@/context/StoreContext';
+import { useDialog } from '@/hooks/useDialog';
 import { t } from '@/data/translations';
 import { products, monthlyListItems, categories } from '@/data/products';
 import { IconCheck, IconZap, IconCheckCircle, IconTruck, IconShield } from '@/components/Icons';
@@ -12,10 +13,12 @@ type FamilySize = 'small' | 'medium' | 'joint';
 export default function MonthlyListPage() {
   const { state, dispatch, showToast } = useStore();
   const lang = state.lang;
+  const catalog = state.catalog;
 
   const [familySize, setFamilySize] = useState<FamilySize>('small');
   const [activeCatFilter, setActiveCatFilter] = useState<string>('all');
   const [customizeOpen, setCustomizeOpen] = useState(false);
+  const dialogRef = useDialog(customizeOpen, () => setCustomizeOpen(false));
   const [customizeSearch, setCustomizeSearch] = useState('');
 
   const [items, setItems] = useState(
@@ -82,17 +85,20 @@ export default function MonthlyListPage() {
     setItems((prev) => prev.map((item) => ({ ...item, checked: false })));
   };
 
-  const checkedItems = items.filter((i) => i.checked);
+  const checkedItems = items.filter(item => {
+    const product = catalog.find(p => p.id === item.productId);
+    return item.checked && product?.inStock && product.variants[item.variantIndex];
+  });
 
   const totalMrp = checkedItems.reduce((sum, item) => {
-    const product = products.find((p) => p.id === item.productId);
+    const product = catalog.find((p) => p.id === item.productId);
     if (!product) return sum;
     const variant = product.variants[item.variantIndex];
     return sum + (variant?.mrp || 0) * item.qty;
   }, 0);
 
   const totalPrice = checkedItems.reduce((sum, item) => {
-    const product = products.find((p) => p.id === item.productId);
+    const product = catalog.find((p) => p.id === item.productId);
     if (!product) return sum;
     const variant = product.variants[item.variantIndex];
     return sum + (variant?.price || 0) * item.qty;
@@ -118,7 +124,7 @@ export default function MonthlyListPage() {
   // Filter items by category tab
   const displayedItems = items.map((item, originalIndex) => ({ ...item, originalIndex })).filter((item) => {
     if (activeCatFilter === 'all') return true;
-    const prod = products.find((p) => p.id === item.productId);
+    const prod = catalog.find((p) => p.id === item.productId);
     return prod?.category === activeCatFilter;
   });
 
@@ -127,10 +133,10 @@ export default function MonthlyListPage() {
       <div className="max-w-7xl mx-auto px-4">
         {/* Header Hero Banner */}
         <div className="bg-[#FFFFFF] rounded-3xl border border-[#EAE2D5] p-6 md:p-8 mb-8 shadow-xs">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
             <div className="max-w-2xl">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-mint border border-brand-primary/20 text-brand-primary text-xs font-bold uppercase tracking-wider mb-2.5">
-                <IconZap className="w-3.5 h-3.5 text-brand-primary" />
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-mint border border-brand-primary/20 text-brand-deep text-xs font-bold uppercase tracking-wider mb-2.5">
+                <IconZap className="w-3.5 h-3.5 text-brand-deep" />
                 <span>{t('smartRoutine', lang)}</span>
               </div>
               <h1 className="text-2xl md:text-4xl font-extrabold text-brand-slate tracking-tight leading-tight mb-2">
@@ -146,7 +152,7 @@ export default function MonthlyListPage() {
               <p className="text-xs font-bold uppercase tracking-wider text-brand-slate/70 mb-2.5">
                 {t('familySizeLabel', lang)}
               </p>
-              <div className="flex flex-col sm:flex-row gap-2">
+              <div className="flex flex-wrap gap-2">
                 {[
                   { key: 'small', label: t('familySmall', lang) },
                   { key: 'medium', label: t('familyMedium', lang) },
@@ -158,7 +164,7 @@ export default function MonthlyListPage() {
                     onClick={() => handleFamilySizeChange(fs.key as FamilySize)}
                     className={`px-3 py-2 rounded-xl text-xs font-bold transition-all border ${
                       familySize === fs.key
-                        ? 'bg-brand-primary text-white border-brand-primary shadow-xs'
+                        ? 'bg-brand-deep text-white border-brand-primary shadow-xs'
                         : 'bg-[#FFFFFF] text-brand-slate border-[#EAE2D5] hover:bg-[#FAF6EE]'
                     }`}
                   >
@@ -194,7 +200,7 @@ export default function MonthlyListPage() {
                   onClick={() => setActiveCatFilter('all')}
                   className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all border shrink-0 ${
                     activeCatFilter === 'all'
-                      ? 'bg-brand-primary text-white border-brand-primary shadow-xs'
+                      ? 'bg-brand-deep text-white border-brand-primary shadow-xs'
                       : 'bg-[#F5EFE6] text-brand-slate border-[#EAE2D5] hover:bg-[#EFE9DF]'
                   }`}
                 >
@@ -207,7 +213,7 @@ export default function MonthlyListPage() {
                     onClick={() => setActiveCatFilter(c.id)}
                     className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all border shrink-0 ${
                       activeCatFilter === c.id
-                        ? 'bg-brand-primary text-white border-brand-primary shadow-xs'
+                        ? 'bg-brand-deep text-white border-brand-primary shadow-xs'
                         : 'bg-[#F5EFE6] text-brand-slate border-[#EAE2D5] hover:bg-[#EFE9DF]'
                     }`}
                   >
@@ -220,7 +226,7 @@ export default function MonthlyListPage() {
                 <button
                   type="button"
                   onClick={selectAll}
-                  className="text-brand-primary hover:underline py-1"
+                  className="text-brand-deep hover:underline py-1"
                 >
                   {t('selectAll', lang)}
                 </button>
@@ -238,7 +244,7 @@ export default function MonthlyListPage() {
             {/* Items List - Mobile-Optimized Rows with Zero Screen Overflow */}
             <div className="bg-[#FFFFFF] rounded-2xl border border-[#EAE2D5] shadow-sm overflow-hidden divide-y divide-[#F5EFE6]">
               {displayedItems.map((item) => {
-                const product = products.find((p) => p.id === item.productId);
+                const product = catalog.find((p) => p.id === item.productId);
                 if (!product) return null;
                 const variant = product.variants[item.variantIndex];
                 if (!variant) return null;
@@ -258,7 +264,8 @@ export default function MonthlyListPage() {
                       {/* Checkbox */}
                       <button
                         type="button"
-                        aria-label="Toggle item selection"
+                        aria-pressed={item.checked}
+                        aria-label={lang === 'ta' ? product.nameTa : product.nameEn}
                         onClick={() => toggleItem(item.originalIndex)}
                         className={`w-6 h-6 sm:w-7 sm:h-7 rounded-lg border-2 flex items-center justify-center shrink-0 transition-all ${
                           item.checked
@@ -289,9 +296,9 @@ export default function MonthlyListPage() {
                         </p>
                         <div className="flex items-baseline gap-1.5 sm:gap-2 mt-1 flex-wrap">
                           <span className="font-extrabold text-brand-slate text-sm sm:text-base">₹{itemTotal}</span>
-                          <span className="text-[11px] sm:text-xs text-gray-400 line-through">₹{itemMrpTotal}</span>
+                          <span className="text-[11px] sm:text-xs text-gray-600 line-through">₹{itemMrpTotal}</span>
                           {itemMrpTotal > itemTotal && (
-                            <span className="text-[9px] sm:text-[10px] font-bold text-brand-primary bg-brand-mint px-1.5 py-0.2 rounded border border-brand-primary/10">
+                            <span className="text-[9px] sm:text-[10px] font-bold text-brand-deep bg-brand-mint px-1.5 py-0.2 rounded border border-brand-primary/10">
                               {lang === 'ta' ? `₹${itemMrpTotal - itemTotal} சேமிப்பு` : `Save ₹${itemMrpTotal - itemTotal}`}
                             </span>
                           )}
@@ -329,7 +336,7 @@ export default function MonthlyListPage() {
                       <button
                         type="button"
                         onClick={() => removeItem(item.productId)}
-                        className="w-8 h-8 rounded-xl text-slate-400 hover:text-red-500 hover:bg-red-50 border border-transparent hover:border-red-200 flex items-center justify-center transition-all shrink-0"
+                        className="w-8 h-8 rounded-xl text-slate-600 hover:text-red-500 hover:bg-red-50 border border-transparent hover:border-red-200 flex items-center justify-center transition-all shrink-0"
                         title={lang === 'ta' ? 'பட்டியலிலிருந்து நீக்கு' : 'Remove from list'}
                         aria-label="Remove item"
                       >
@@ -349,7 +356,7 @@ export default function MonthlyListPage() {
                 <h3 className="font-extrabold text-sm sm:text-base text-brand-slate break-words flex-1">
                   {lang === 'ta' ? 'மாதாந்திர பில் விவரம்' : 'Monthly Provision Summary'}
                 </h3>
-                <span className="text-[11px] sm:text-xs font-bold text-brand-primary bg-brand-mint px-2 py-0.5 rounded-full border border-brand-primary/10 shrink-0">
+                <span className="text-[11px] sm:text-xs font-bold text-brand-deep bg-brand-mint px-2 py-0.5 rounded-full border border-brand-primary/10 shrink-0">
                   {checkedItems.length} {t('selectedItems', lang)}
                 </span>
               </div>
@@ -358,25 +365,25 @@ export default function MonthlyListPage() {
               <div className="space-y-2 text-xs sm:text-sm">
                 <div className="flex justify-between items-center text-brand-slate/70">
                   <span>{t('marketMrp', lang)}</span>
-                  <span className="font-bold line-through text-gray-400">₹{totalMrp}</span>
+                  <span className="font-bold line-through text-gray-600">₹{totalMrp}</span>
                 </div>
                 <div className="flex justify-between items-center text-brand-slate">
                   <span className="font-semibold">{t('ourPrice', lang)}</span>
                   <span className="font-extrabold text-base sm:text-lg text-brand-slate">₹{totalPrice}</span>
                 </div>
-                <div className="flex justify-between items-center text-brand-primary bg-brand-mint p-2.5 sm:p-3 rounded-xl border border-brand-primary/20">
+                <div className="flex justify-between items-center text-brand-deep bg-brand-mint p-2.5 sm:p-3 rounded-xl border border-brand-primary/20">
                   <span className="font-extrabold text-xs sm:text-sm">{t('youSave', lang)}</span>
-                  <span className="font-black text-lg sm:text-xl text-brand-primary">₹{savings}</span>
+                  <span className="font-black text-lg sm:text-xl text-brand-deep">₹{savings}</span>
                 </div>
                 <div className="flex justify-between items-center text-xs text-brand-slate/70 pt-0.5">
                   <span>{t('deliveryFee', lang)}</span>
-                  <span className="text-brand-primary font-bold">{t('free', lang)}</span>
+                  <span className="text-brand-deep font-bold">{t('free', lang)}</span>
                 </div>
               </div>
 
               {/* Free Delivery Callout */}
-              <div className="flex items-center gap-2 p-2 sm:p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] sm:text-xs font-bold text-brand-primary">
-                <IconTruck className="w-4 h-4 text-brand-primary shrink-0" />
+              <div className="flex items-center gap-2 p-2 sm:p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] sm:text-xs font-bold text-brand-deep">
+                <IconTruck className="w-4 h-4 text-brand-deep shrink-0" />
                 <span className="leading-snug break-words">
                   {lang === 'ta' ? 'இலவச ஹோம் டெலிவரி & உடனடி பேக்கிங்!' : 'Free Delivery Included for Monthly List!'}
                 </span>
@@ -389,8 +396,8 @@ export default function MonthlyListPage() {
                 disabled={checkedItems.length === 0}
                 className={`w-full py-3.5 sm:py-4 rounded-xl text-sm md:text-base font-black transition-all touch-target shadow-lg flex items-center justify-center gap-2 ${
                   checkedItems.length > 0
-                    ? 'bg-brand-primary hover:bg-brand-highlight text-white shadow-brand-primary/30 hover:scale-[1.01]'
-                    : 'bg-gray-200 text-gray-400 cursor-not-allowed'
+                    ? 'bg-brand-deep hover:bg-brand-forest text-white shadow-brand-primary/30 hover:scale-[1.01]'
+                    : 'bg-gray-200 text-gray-600 cursor-not-allowed'
                 }`}
                 style={{ minHeight: '48px' }}
               >
@@ -398,7 +405,7 @@ export default function MonthlyListPage() {
                 <span className="break-words">{t('addEntireList', lang)}</span>
               </button>
 
-              <p className="text-[10px] sm:text-[11px] text-center text-brand-slate/50 leading-relaxed">
+              <p className="text-[10px] sm:text-[11px] text-center text-slate-600 leading-relaxed">
                 {lang === 'ta'
                   ? 'ஆர்டர் செய்த பிறகு தேவைக்கேற்ப பொருட்களை மாற்றிக் கொள்ளலாம்.'
                   : 'Items will be double-packed cleanly and delivered in 20 minutes.'}
@@ -408,7 +415,7 @@ export default function MonthlyListPage() {
             {/* Quality & Packing Assurance Card */}
             <div className="bg-[#FFFFFF] rounded-2xl border border-[#EAE2D5] p-3.5 sm:p-4 text-xs space-y-1.5 shadow-xs">
               <div className="flex items-center gap-2 font-bold text-brand-slate">
-                <IconShield className="w-4 h-4 text-brand-primary shrink-0" />
+                <IconShield className="w-4 h-4 text-brand-deep shrink-0" />
                 <span>{lang === 'ta' ? 'பாதுகாப்பான பேக்கிங் உறுதி' : 'Safe Packaging Guarantee'}</span>
               </div>
               <p className="text-[11px] sm:text-xs text-brand-slate/65 leading-relaxed">
@@ -424,11 +431,11 @@ export default function MonthlyListPage() {
       {/* Interactive Customize Monthly List Modal */}
       {customizeOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-fade-in box-border">
-          <div className="bg-white rounded-3xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden border border-slate-200 box-border">
+          <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="customize-title" className="bg-white rounded-3xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden border border-slate-200 box-border">
             {/* Modal Header */}
             <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-brand-cream">
               <div>
-                <h3 className="font-extrabold text-base sm:text-lg text-slate-900 flex items-center gap-2">
+                <h3 id="customize-title" className="font-extrabold text-base sm:text-lg text-slate-900 flex items-center gap-2">
                   <SlidersHorizontal className="w-5 h-5 text-apple" />
                   <span>{lang === 'ta' ? 'மாதாந்திர பட்டியலில் பொருட்கள் சேர்க்க' : 'Customize Monthly Provision List'}</span>
                 </h3>
@@ -441,7 +448,7 @@ export default function MonthlyListPage() {
               <button
                 type="button"
                 onClick={() => setCustomizeOpen(false)}
-                className="w-9 h-9 rounded-full bg-white border border-slate-200 flex items-center justify-center text-slate-400 hover:text-slate-700 transition-colors shrink-0"
+                className="w-9 h-9 rounded-full bg-white border border-slate-200 flex items-center justify-center text-slate-600 hover:text-slate-700 transition-colors shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -460,7 +467,7 @@ export default function MonthlyListPage() {
                 />
                 {customizeSearch && (
                   <button type="button" onClick={() => setCustomizeSearch('')}>
-                    <X className="w-4 h-4 text-slate-400" />
+                    <X className="w-4 h-4 text-slate-600" />
                   </button>
                 )}
               </div>
@@ -512,7 +519,7 @@ export default function MonthlyListPage() {
                         <button
                           type="button"
                           onClick={() => addItemToList(prod.id)}
-                          className="bg-brand-primary hover:bg-brand-highlight text-white px-3.5 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1 shrink-0 shadow-xs active:scale-95"
+                          className="bg-brand-deep hover:bg-brand-forest text-white px-3.5 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1 shrink-0 shadow-xs active:scale-95"
                         >
                           <Plus className="w-3.5 h-3.5 stroke-[3]" />
                           <span>{lang === 'ta' ? 'சேர்' : 'Add to List'}</span>

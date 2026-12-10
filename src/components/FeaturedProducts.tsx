@@ -3,7 +3,6 @@
 import React from 'react';
 import { useStore } from '@/context/StoreContext';
 import { t } from '@/data/translations';
-import { products } from '@/data/products';
 import ProductCard from './ProductCard';
 import { ArrowRight, Flame } from 'lucide-react';
 
@@ -12,7 +11,7 @@ export default function FeaturedProducts() {
   const lang = state.lang;
 
   // Show top 12 popular essentials
-  const featured = products.slice(0, 12);
+  const featured = state.catalog.slice(0, 12);
 
   return (
     <section className="py-4 sm:py-7 bg-brand-cream">
@@ -21,12 +20,12 @@ export default function FeaturedProducts() {
         <div className="flex items-center justify-between mb-3 sm:mb-4 pb-2.5 sm:pb-3 border-b border-slate-200/80 gap-2">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-              <h3 className="font-black text-[#0F172A] tracking-tight text-sm sm:text-xl break-words">
+              <h2 className="font-black text-[#0F172A] tracking-tight text-sm sm:text-xl break-words">
                 {t('dealOfDay', lang)}
-              </h3>
-              <span className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-black bg-apple text-white px-2 py-0.5 rounded-full shadow-2xs whitespace-nowrap shrink-0">
-                <Flame className="w-3 h-3 fill-current shrink-0" />
-                <span>{lang === 'ta' ? 'சிறப்பு சலுகை' : 'HOT DEALS'}</span>
+              </h2>
+              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-apple px-2 py-0.5 text-[10px] font-black text-brand-forest shadow-2xs sm:text-[11px]">
+                <Flame aria-hidden="true" className="h-3 w-3 shrink-0 fill-current" />
+                {lang === 'ta' ? 'சிறப்பு சலுகை' : 'HOT DEALS'}
               </span>
             </div>
             <p className="text-slate-600 font-medium text-[11px] sm:text-sm mt-0.5 break-words hidden sm:block">
@@ -38,9 +37,10 @@ export default function FeaturedProducts() {
           <button
             type="button"
             onClick={() => {
-              dispatch({ type: 'SET_PAGE', page: 'products' });
+              dispatch({ type: 'SET_SEARCH', query: '' });
               dispatch({ type: 'SET_CATEGORY', category: 'all' });
               dispatch({ type: 'SET_SORT', sort: 'discount' });
+              dispatch({ type: 'SET_PAGE', page: 'products' });
             }}
             className="text-[11px] sm:text-sm font-black text-brand-forest hover:text-apple transition-colors bg-white hover:bg-emerald-50/50 px-2.5 sm:px-3 py-1.5 rounded-xl border border-slate-200 shadow-2xs hover:shadow-xs whitespace-nowrap flex items-center gap-1 sm:gap-1.5 shrink-0"
           >

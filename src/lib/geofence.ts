@@ -1,17 +1,22 @@
 export const SHOP_MAPS_URL = 'https://maps.app.goo.gl/FTHC6VPFxUGZy71Y6';
 export const MAX_DELIVERY_RADIUS_KM = 3.0;
 
-export const DEFAULT_SHOP_COORDS = {
-  lat: Number(process.env.NEXT_PUBLIC_SHOP_LAT) || 9.963263,
-  lng: Number(process.env.NEXT_PUBLIC_SHOP_LNG) || 78.158727,
-};
+export function validCoordinates(lat: number, lng: number): boolean {
+  return Number.isFinite(lat) && Math.abs(lat) <= 90 && Number.isFinite(lng) && Math.abs(lng) <= 180;
+}
+
+const shopLat = Number(process.env.NEXT_PUBLIC_SHOP_LAT?.trim() || NaN);
+const shopLng = Number(process.env.NEXT_PUBLIC_SHOP_LNG?.trim() || NaN);
+export const DEFAULT_SHOP_COORDS = validCoordinates(shopLat, shopLng)
+  ? { lat: shopLat, lng: shopLng }
+  : { lat: 9.963263, lng: 78.158727 };
 
 /**
  * Standard Haversine distance calculation between two GPS coordinates
- * Returns distance in kilometers rounded to 2 decimal places
+ * Returns unrounded kilometers for delivery eligibility checks.
  */
 export function calculateDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  if (!lat1 || !lon1 || !lat2 || !lon2) return 0;
+  if (!validCoordinates(lat1, lon1) || !validCoordinates(lat2, lon2)) return NaN;
   if (lat1 === lat2 && lon1 === lon2) return 0;
 
   const R = 6371; // Earth radius in kilometers
@@ -23,9 +28,7 @@ export function calculateDistanceKm(lat1: number, lon1: number, lat2: number, lo
       Math.cos((lat2 * Math.PI) / 180) *
       Math.sin(dLon / 2) *
       Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  const d = R * c;
-  return Math.round(d * 100) / 100;
+  return 2 * R * Math.asin(Math.sqrt(Math.min(1, a)));
 }
 
 /**

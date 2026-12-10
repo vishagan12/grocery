@@ -1,5 +1,7 @@
 'use client';
 
+import { parseRiderSession } from '@/lib/staffSession';
+
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Bike, Lock, User, Eye, EyeOff, AlertCircle, Loader2 } from 'lucide-react';
@@ -11,7 +13,7 @@ export default function RiderLoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [formStartTime] = useState<number>(Date.now());
+  const [formStartTime] = useState(() => Date.now());
   const [honeypot, setHoneypot] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -44,9 +46,11 @@ export default function RiderLoginPage() {
         return;
       }
 
-      if (data.rider) {
-        sessionStorage.setItem('sas_rider_session', JSON.stringify(data.rider));
-      }
+      const session = parseRiderSession(data.rider);
+      if (!session) throw new Error('Missing rider profile');
+      try {
+        sessionStorage.setItem('sas_rider_session', JSON.stringify(session));
+      } catch {}
 
       router.push('/rider');
       router.refresh();
@@ -100,9 +104,9 @@ export default function RiderLoginPage() {
                 disabled={loading}
                 className="w-full min-h-[48px] pl-10 pr-4 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#143B0D] focus:border-[#143B0D] text-sm text-[#0F172A] bg-[#F8FAF7]/50 lowercase font-mono"
               />
-              <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <User className="w-4 h-4 text-slate-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             </div>
-            <p className="text-[11px] text-slate-400 mt-1">Provided by store admin</p>
+            <p className="text-[11px] text-slate-600 mt-1">Provided by store admin</p>
           </div>
 
           <div>
@@ -121,13 +125,13 @@ export default function RiderLoginPage() {
                 disabled={loading}
                 className="w-full min-h-[48px] pl-10 pr-11 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#143B0D] focus:border-[#143B0D] text-sm text-[#0F172A] bg-[#F8FAF7]/50 font-mono"
               />
-              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Lock className="w-4 h-4 text-slate-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                tabIndex={-1}
+                tabIndex={0}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-600 hover:text-slate-600 p-1"
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>

@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect, useRef } from 'react';
+import React, { useId } from 'react';
+import { useDialog } from '@/hooks/useDialog';
 import { X, AlertTriangle } from 'lucide-react';
 import { Button } from './Button';
 
@@ -26,32 +27,9 @@ export const Modal: React.FC<ModalProps> = ({
   maxWidth = 'md',
   size,
 }) => {
-  const modalRef = useRef<HTMLDivElement>(null);
+  const modalRef = useDialog(isOpen, onClose);
+  const id = useId();
   const effectiveWidth = size || maxWidth;
-
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-
-    document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', handleKeyDown);
-
-    // Focus first focusable element
-    const focusable = modalRef.current?.querySelectorAll<HTMLElement>(
-      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-    );
-    if (focusable && focusable.length > 0) {
-      focusable[0].focus();
-    }
-
-    return () => {
-      document.body.style.overflow = '';
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -76,20 +54,21 @@ export const Modal: React.FC<ModalProps> = ({
         ref={modalRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={title ? 'modal-title' : undefined}
-        aria-describedby={description ? 'modal-desc' : undefined}
+        aria-label={title ? undefined : "Dialog"}
+        aria-labelledby={title ? id + "-title" : undefined}
+        aria-describedby={description ? id + "-desc" : undefined}
         className={`relative w-full ${widthMap[effectiveWidth]} rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden z-10 flex flex-col max-h-[90vh] animate-scale-up`}
       >
         {(title || description) && (
           <div className="p-5 border-b border-slate-100 flex items-center justify-between">
             <div>
               {title && (
-                <h3 id="modal-title" className="text-base sm:text-lg font-bold text-slate-900 leading-snug">
+                <h3 id={id + "-title"} className="text-base sm:text-lg font-bold text-slate-900 leading-snug">
                   {title}
                 </h3>
               )}
               {description && (
-                <p id="modal-desc" className="text-xs text-slate-500 mt-0.5">
+                <p id={id + "-desc"} className="text-xs text-slate-500 mt-0.5">
                   {description}
                 </p>
               )}
@@ -203,16 +182,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
   maxWidth,
   size,
 }) => {
-  useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
-    return () => {
-      document.body.style.overflow = '';
-    };
-  }, [isOpen]);
+  const panelRef = useDialog(isOpen, onClose);
 
   if (!isOpen) return null;
 
@@ -234,6 +204,8 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
       />
 
       <div
+        ref={panelRef}
+        aria-label={title || "Options"}
         role="dialog"
         aria-modal="true"
         className={`relative w-full ${widthMap[effectiveWidth]} bg-white shadow-2xl z-10 flex flex-col h-full ${
@@ -272,16 +244,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   title,
   children,
 }) => {
-  useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
-    return () => {
-      document.body.style.overflow = '';
-    };
-  }, [isOpen]);
+  const panelRef = useDialog(isOpen, onClose);
 
   if (!isOpen) return null;
 
@@ -293,6 +256,8 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
         aria-hidden="true"
       />
       <div
+        ref={panelRef}
+        aria-label={title || "Options"}
         role="dialog"
         aria-modal="true"
         className="relative w-full max-h-[85vh] bg-white rounded-t-3xl shadow-2xl z-10 flex flex-col pb-safe animate-slide-up"

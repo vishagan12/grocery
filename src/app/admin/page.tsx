@@ -1,5 +1,12 @@
 'use client';
 
+import { shopDate } from '@/lib/shopDate';
+import { downloadCsv } from '@/lib/csv';
+
+import { signOutStaff } from '@/lib/staffSession';
+
+import { presentOrderStatuses, type PendingOrderStatus } from '@/lib/orderPresentation';
+import { useVisibleRefresh } from '@/hooks/useVisibleRefresh';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import {
@@ -54,12 +61,8 @@ const AdminInventoryView = dynamic(() => import('@/components/admin').then(m => 
 const AdminLoginView = dynamic(() => import('@/components/admin').then(m => ({ default: m.AdminLoginView })), { ssr: false });
 const AdminCustomersView = dynamic(() => import('@/components/admin').then(m => ({ default: m.AdminCustomersView })), { ssr: false });
 const AdminRidersView = dynamic(() => import('@/components/admin').then(m => ({ default: m.AdminRidersView })), { ssr: false });
-const AdminZonesSlotsView = dynamic(() => import('@/components/admin').then(m => ({ default: m.AdminZonesSlotsView })), { ssr: false });
-const AdminCouponsView = dynamic(() => import('@/components/admin').then(m => ({ default: m.AdminCouponsView })), { ssr: false });
 const AdminReportsView = dynamic(() => import('@/components/admin').then(m => ({ default: m.AdminReportsView })), { ssr: false });
-const AdminBannersView = dynamic(() => import('@/components/admin').then(m => ({ default: m.AdminBannersView })), { ssr: false });
 const AdminSettingsView = dynamic(() => import('@/components/admin').then(m => ({ default: m.AdminSettingsView })), { ssr: false });
-const AdminRolesView = dynamic(() => import('@/components/admin').then(m => ({ default: m.AdminRolesView })), { ssr: false });
 
 interface OrderItem {
   id: string;
@@ -154,10 +157,18 @@ export default function AdminPage() {
 
   // Core Data
   const [orders, setOrders] = useState<AdminOrder[]>([]);
+  const [pendingStatuses, setPendingStatuses] = useState<Record<string, PendingOrderStatus>>({});
+  const displayedOrders = useMemo(() => presentOrderStatuses(orders, pendingStatuses), [orders, pendingStatuses]);
   const [catalog, setCatalog] = useState<AdminProduct[]>([]);
   const [categories, setCategories] = useState<AdminCategoryData[]>([]);
-  const [acceptingOrders, setAcceptingOrders] = useState(true);
+  const [acceptingOrders, setAcceptingOrders] = useState(false);
+  const [assignableRiders, setAssignableRiders] = useState<{ id: string; name: string; isActive: boolean }[]>([]);
   const [loading, setLoading] = useState(true);
+  const [dashboardError, setDashboardError] = useState(false);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [locking, setLocking] = useState(false);
+  const [signOutError, setSignOutError] = useState(false);
 
   // Settings & Filter states
   const [autoPrintEnabled, setAutoPrintEnabled] = useState(true);
@@ -205,35 +216,46 @@ export default function AdminPage() {
 
   // Check Session on Mount
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const savedAutoPrint = localStorage.getItem('sas_autoprint_enabled');
-      if (savedAutoPrint !== null) setAutoPrintEnabled(savedAutoPrint === 'true');
+    const timer = window.setTimeout(() => {
+      if (typeof window !== 'undefined') {
+        const savedAutoPrint = localStorage.getItem('sas_autoprint_enabled');
+        if (savedAutoPrint !== null) setAutoPrintEnabled(savedAutoPrint === 'true');
 
-      const savedSound = localStorage.getItem('sas_sound_enabled');
-      if (savedSound !== null) setSoundEnabled(savedSound === 'true');
-    }
+        const savedSound = localStorage.getItem('sas_sound_enabled');
+        if (savedSound !== null) setSoundEnabled(savedSound === 'true');
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
+  const dashboardRequest = useRef(0);
+  const logoutStarted = useRef(false);
   const handleLogout = async () => {
-    try {
-      await fetch('/api/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'logout' }),
-      });
-      window.location.href = '/admin/login';
-    } catch {
-      window.location.href = '/admin/login';
-    }
+    logoutStarted.current = true;
+    dashboardRequest.current++;
+    setOrders([]);
+    setCatalog([]);
+    setCategories([]);
+    setLocking(true);
+    setSignOutError(false);
+    if (await signOutStaff()) window.location.replace('/admin/login');
+    else setSignOutError(true);
   };
 
   // Fetch initial Admin Dashboard data
-  const loadDashboardData = async () => {
+  const loadDashboardData = useCallback(async () => {
+    if (logoutStarted.current) return;
+    const request = ++dashboardRequest.current;
     try {
-      const res = await fetch('/api/admin');
-      if (res.ok) {
+      const res = await fetch('/api/admin?page=' + historyPage, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) throw new Error('Dashboard unavailable');
+      {
         const data = await res.json();
+        if (request !== dashboardRequest.current) return;
+        setDashboardError(false);
         setOrders(data.orders || []);
+        setHasMoreHistory(data.hasMoreHistory === true);
+        setAssignableRiders(data.riders ?? []);
         setCatalog(data.catalog || []);
         if (data.categories) {
           setCategories(data.categories);
@@ -242,18 +264,20 @@ export default function AdminPage() {
           setAcceptingOrders(data.acceptingOrders);
         }
       }
-    } catch (err) {
-      console.warn('Admin load error:', err);
+    } catch {
+      if (request === dashboardRequest.current) setDashboardError(true);
     } finally {
-      setLoading(false);
+      if (request === dashboardRequest.current) setLoading(false);
     }
-  };
+  }, [historyPage]);
+  useVisibleRefresh(loadDashboardData);
 
   useEffect(() => {
-    loadDashboardData();
-  }, []);
+    const timer = window.setTimeout(loadDashboardData, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadDashboardData]);
 
-  const triggerPrintSlipRef = useRef<(orderId: string) => void>();
+  const triggerPrintSlipRef = useRef<((orderId: string) => void) | undefined>(undefined);
 
   // Realtime Supabase Subscription on 'orders'
   useEffect(() => {
@@ -285,38 +309,43 @@ export default function AdminPage() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [autoPrintEnabled, soundEnabled]);
+  }, [autoPrintEnabled, soundEnabled, loadDashboardData]);
 
-  // Status transitions
+  const pendingAdminEdits = useRef(new Set<string>());
   const handleUpdateOrderStatus = useCallback(async (orderId: string, nextStatus: number, paymentStatus?: string) => {
-    let previousOrder: AdminOrder | undefined;
-    setOrders((prev) => {
-      previousOrder = prev.find((o) => o.id === orderId);
-      return prev.map((o) => (o.id === orderId ? { ...o, status: nextStatus, paymentStatus: paymentStatus || o.paymentStatus } : o));
-    });
+    const order = orders.find((entry) => entry.id === orderId);
+    if (loading || dashboardError || logoutStarted.current || !order || pendingAdminEdits.current.has(orderId)) return;
+    pendingAdminEdits.current.add(orderId);
+    setPendingStatuses((previous) => ({ ...previous, [orderId]: { expected: order.status, next: nextStatus } }));
 
     try {
-      const res = await fetch('/api/admin', {
+      const response = await fetch('/api/admin', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'UPDATE_ORDER_STATUS',
           orderId,
+          expectedStatus: order.status,
           status: nextStatus,
           paymentStatus,
         }),
+        signal: AbortSignal.timeout(10_000),
       });
-      if (!res.ok) {
-        throw new Error(`Server returned status ${res.status}`);
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result?.success || result.orderId !== orderId || !Number.isInteger(result.status)) {
+        throw new Error(result?.error || 'Order update could not be confirmed. The order will be refreshed.');
       }
-    } catch (err) {
-      console.warn('Status update failed, rolling back optimistic update:', err);
-      if (previousOrder) {
-        setOrders((prev) => prev.map((o) => (o.id === orderId ? previousOrder! : o)));
-      }
-      throw err;
+      dashboardRequest.current++;
+      setOrders((previous) => previous.map((entry) => entry.id === orderId && entry.status === order.status
+        ? { ...entry, status: result.status, paymentStatus: result.paymentStatus ?? entry.paymentStatus } : entry));
+    } catch (error) {
+      setSyncToast(error instanceof Error && error.name === 'Error' ? error.message : 'Order update could not be confirmed. Refresh before retrying.');
+    } finally {
+      setPendingStatuses(({ [orderId]: _, ...remaining }) => remaining);
+      await loadDashboardData();
+      pendingAdminEdits.current.delete(orderId);
     }
-  }, []);
+  }, [orders, loadDashboardData, loading, dashboardError]);
 
   // Trigger 80mm Print
   const triggerPrintSlip = useCallback((orderId: string) => {
@@ -326,130 +355,71 @@ export default function AdminPage() {
 
     // If order was in status 0, advance to status 1 (Packing)
     if (target.status === 0) {
-      handleUpdateOrderStatus(target.id, 1);
+      void handleUpdateOrderStatus(target.id, 1).catch(() => setSyncToast('Packing status could not be confirmed.'));
     }
 
     setTimeout(() => {
       window.print();
     }, 320);
   }, [orders, handleUpdateOrderStatus]);
-  triggerPrintSlipRef.current = triggerPrintSlip;
+  useEffect(() => { triggerPrintSlipRef.current = triggerPrintSlip; }, [triggerPrintSlip]);
 
-  // Assign Rider
-  const handleAssignRider = async (orderId: string, riderName: string, riderPhone: string) => {
+  const saveAdminEdit = async (key: string, body: Record<string, unknown>) => {
+    if (loading || dashboardError || logoutStarted.current || pendingAdminEdits.current.has(key)) return false;
+    pendingAdminEdits.current.add(key);
     try {
-      setOrders((prev) =>
-        prev.map((o) => (o.id === orderId ? { ...o, assignedRiderName: riderName, assignedRiderPhone: riderPhone } : o))
-      );
-
-      await fetch('/api/admin', {
+      const response = await fetch('/api/admin', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'ASSIGN_RIDER',
-          orderId,
-          riderName,
-          riderPhone,
-        }),
+        body: JSON.stringify(body),
       });
-    } catch (err) {
-      console.warn('Assign rider failed:', err);
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        window.alert(data?.error || 'Could not save the change. Refresh and try again.');
+        return false;
+      }
+      return true;
+    } catch {
+      window.alert('Could not confirm the change. Refresh before retrying.');
+      return false;
+    } finally {
+      await loadDashboardData();
+      pendingAdminEdits.current.delete(key);
     }
   };
 
-  // Cancel Order
-  const handleCancelOrder = async (orderId: string, reason: string) => {
-    try {
-      setOrders((prev) =>
-        prev.map((o) => (o.id === orderId ? { ...o, status: 4 } : o))
-      );
-
-      await fetch('/api/admin', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'CANCEL_ORDER',
-          orderId,
-          reason,
-        }),
-      });
-    } catch (err) {
-      console.warn('Cancel order failed:', err);
-    }
+  const handleAssignRider = async (orderId: string, riderId: string, expectedRiderId?: string) => {
+    return saveAdminEdit(orderId, { action: 'ASSIGN_RIDER', orderId, riderId, expectedRiderId });
   };
 
-  // Toggle Store Status
+  const handleCancelOrder = async (orderId: string, reason: string, expectedStatus: number) => {
+    return saveAdminEdit(orderId, { action: 'CANCEL_ORDER', orderId, reason, expectedStatus });
+  };
+
   const handleToggleStore = async () => {
-    const nextVal = !acceptingOrders;
-    setAcceptingOrders(nextVal);
-    await fetch('/api/admin', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'TOGGLE_STORE_STATUS',
-        enabled: nextVal,
-      }),
-    });
+    await saveAdminEdit('store-status', { action: 'TOGGLE_STORE_STATUS', enabled: !acceptingOrders });
   };
 
-  // Inline Stock & Price Editing
   const handleUpdateVariant = async (
     productId: string,
     variantId: string,
     field: 'price' | 'mrp' | 'stock_qty',
     value: number
   ) => {
-    setCatalog((prev) =>
-      prev.map((p) => {
-        if (p.id !== productId) return p;
-        const nextVariants = p.variants.map((v) =>
-          v.id === variantId ? { ...v, [field]: value } : v
-        );
-        // Automatic <5 stock buffer evaluation
-        const allBelowFive = nextVariants.every((v) => (v.stock_qty ?? 0) < 5);
-        return {
-          ...p,
-          inStock: !allBelowFive,
-          variants: nextVariants,
-        };
-      })
-    );
-
-    // Mark as modified
-    setModifiedVariants((prev) => ({ ...prev, [variantId]: true }));
-
-    await fetch('/api/admin', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'UPDATE_VARIANT_STOCK_PRICE',
-        productId,
-        variantId,
-        [field === 'stock_qty' ? 'stockQty' : field]: value,
-      }),
+    const saved = await saveAdminEdit(productId, {
+      action: 'UPDATE_VARIANT_STOCK_PRICE',
+      productId,
+      variantId,
+      [field === 'stock_qty' ? 'stockQty' : field]: value,
     });
-
-    // Clear modified status after 2 seconds
-    setTimeout(() => {
-      setModifiedVariants((prev) => ({ ...prev, [variantId]: false }));
-    }, 2000);
+    if (saved) {
+      setModifiedVariants((prev) => ({ ...prev, [variantId]: true }));
+      setTimeout(() => setModifiedVariants((prev) => ({ ...prev, [variantId]: false })), 2000);
+    }
   };
 
-  // Toggle In-Stock
   const handleToggleInStock = async (productId: string, current: boolean) => {
-    const next = !current;
-    setCatalog((prev) =>
-      prev.map((p) => (p.id === productId ? { ...p, inStock: next } : p))
-    );
-    await fetch('/api/admin', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'TOGGLE_PRODUCT_STOCK',
-        productId,
-        inStock: next,
-      }),
-    });
+    await saveAdminEdit(productId, { action: 'TOGGLE_PRODUCT_STOCK', productId, inStock: !current });
   };
 
   // Toggle Item Packed Checkbox
@@ -468,6 +438,7 @@ export default function AdminPage() {
 
   // Gayoo POS CSV Drag & Drop Upload
   const handleCsvFileUpload = async (file: File) => {
+    if (loading || dashboardError || logoutStarted.current) return;
     try {
       const text = await file.text();
       const lines = text.split(/\r?\n/).filter(Boolean);
@@ -481,7 +452,7 @@ export default function AdminPage() {
         const parts = line.split(',').map((p) => p.trim().replace(/^"|"$/g, ''));
         return {
           itemNameOrId: parts[0] || '',
-          variantLabel: parts[1] || '1 pack',
+          variantLabel: parts[1] || undefined,
           price: parts[2] ? parseFloat(parts[2]) : undefined,
           mrp: parts[3] ? parseFloat(parts[3]) : undefined,
           stockQty: parts[4] ? parseInt(parts[4], 10) : undefined,
@@ -496,7 +467,7 @@ export default function AdminPage() {
 
       if (res.ok) {
         const data = await res.json();
-        setSyncToast(`Synced ${data.updatedCount} items with Gayoo POS • ${data.autoDisabledCount} items (<5 buffer) auto-disabled`);
+        setSyncToast(`Inventory sync updated ${data.updatedCount} rows, skipped ${data.skippedCount}, and had ${data.failedCount} write failures.`);
         setTimeout(() => setSyncToast(null), 6000);
         loadDashboardData();
       }
@@ -506,46 +477,50 @@ export default function AdminPage() {
   };
 
   // Export Today's Online Bills for Gayoo Daybook
-  const handleExportDaybook = () => {
-    const today = new Date().toISOString().slice(0, 10);
+  const handleExportDaybook = async () => {
+    const today = shopDate();
+    let rowsForDaybook: AdminOrder[];
+    try {
+      const response = await fetch('/api/admin?report=today', { signal: AbortSignal.timeout(15000) });
+      const data = await response.json();
+      if (!response.ok || !Array.isArray(data.orders)) throw new Error(data.error || 'Daybook unavailable');
+      if (logoutStarted.current) return;
+      rowsForDaybook = data.orders;
+    } catch {
+      setSyncToast('The daybook could not be loaded. Retry the export.');
+      return;
+    }
     const headers = ['Order_ID', 'Date', 'Customer_Name', 'Phone', 'Subtotal', 'Discount', 'Delivery_Fee', 'Total', 'Payment_Method', 'Status'];
-    const rows = orders.map((o) => [
+    const rows = rowsForDaybook.map((o) => [
       o.id,
       o.createdAt,
-      `"${o.customerName}"`,
+      o.customerName,
       o.phone,
       o.subtotal,
       o.discount,
       o.deliveryFee,
       o.total,
       o.paymentMethod.toUpperCase(),
-      o.status === 3 ? 'DELIVERED' : 'IN_TRANSIT',
+      ['NEW', 'PACKED', 'IN_TRANSIT', 'DELIVERED', 'CANCELLED'][o.status] ?? 'UNKNOWN',
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `gayoo_daybook_${today}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadCsv(`gayoo_daybook_${today}.csv`, [headers, ...rows]);
   };
 
   // Export Amman Store Stock Inventory CSV
   const handleExportStockCsv = () => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = shopDate();
     const headers = ['Product_ID', 'Name_EN', 'Name_TA', 'Category', 'Variant_ID', 'Variant_Label', 'Price', 'MRP', 'Stock_Qty', 'In_Stock'];
     const rows: string[][] = [];
     catalog.forEach((p) => {
       p.variants.forEach((v) => {
         rows.push([
           p.id,
-          `"${p.nameEn.replace(/"/g, '""')}"`,
-          `"${(p.nameTa || '').replace(/"/g, '""')}"`,
+          p.nameEn,
+          (p.nameTa || ''),
           p.categoryId,
           v.id,
-          `"${v.label.replace(/"/g, '""')}"`,
+          v.label,
           String(v.price),
           String(v.mrp),
           String(v.stock_qty ?? 0),
@@ -553,14 +528,7 @@ export default function AdminPage() {
         ]);
       });
     });
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `amman_stock_${today}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadCsv(`amman_stock_${today}.csv`, [headers, ...rows]);
   };
 
   const handleInventoryStockStep = (productId: string, variantId: string, newStock: number) => {
@@ -568,48 +536,35 @@ export default function AdminPage() {
   };
 
   const handleInventoryPriceChange = async (productId: string, variantId: string, newPrice: number, newMrp: number) => {
-    await handleUpdateVariant(productId, variantId, 'price', newPrice);
-    if (newMrp !== undefined) {
-      await handleUpdateVariant(productId, variantId, 'mrp', newMrp);
-    }
+    await saveAdminEdit(productId, {
+      action: 'UPDATE_VARIANT_STOCK_PRICE', productId, variantId, price: newPrice, mrp: newMrp,
+    });
   };
 
   // Product CRUD
-  const handleCreateProduct = async (productData: any) => {
-    try {
-      const res = await fetch('/api/admin', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'CREATE_PRODUCT', product: productData }),
-      });
-      if (res.ok) {
-        setCatalog((prev) => [productData, ...prev]);
-        setSyncToast(`Added product "${productData.nameEn}" successfully`);
-        setTimeout(() => setSyncToast(null), 4000);
-      }
-    } catch (err) {
-      console.warn('Create product failed:', err);
-    }
+  const saveProduct = async (action: 'CREATE_PRODUCT' | 'UPDATE_PRODUCT', product: AdminProduct) => {
+    if (loading || dashboardError || logoutStarted.current) throw new Error('Refresh the dashboard before saving');
+    const response = await fetch('/api/admin', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, product }),
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !result?.product?.id) throw new Error(result?.error || 'Product could not be saved');
+    const saved: AdminProduct = result.product;
+    dashboardRequest.current++;
+    setCatalog((prior) => {
+      if (action === 'CREATE_PRODUCT') return [saved, ...prior.filter((entry) => entry.id !== saved.id)];
+      return prior.map((entry) => entry.id === saved.id ? saved : entry);
+    });
+    setSyncToast(`Saved "${saved.nameEn}"`);
   };
 
-  const handleUpdateProduct = async (productData: any) => {
-    try {
-      const res = await fetch('/api/admin', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'UPDATE_PRODUCT', product: productData }),
-      });
-      if (res.ok) {
-        setCatalog((prev) => prev.map((p) => (p.id === productData.id ? productData : p)));
-        setSyncToast(`Updated product "${productData.nameEn}"`);
-        setTimeout(() => setSyncToast(null), 4000);
-      }
-    } catch (err) {
-      console.warn('Update product failed:', err);
-    }
-  };
+  const handleCreateProduct = (product: AdminProduct) => saveProduct('CREATE_PRODUCT', product);
+  const handleUpdateProduct = (product: AdminProduct) => saveProduct('UPDATE_PRODUCT', product);
 
   const handleDeleteProduct = async (productId: string) => {
+    if (loading || dashboardError || logoutStarted.current) throw new Error('Refresh the dashboard before deleting');
     try {
       const res = await fetch('/api/admin', {
         method: 'PATCH',
@@ -679,6 +634,7 @@ export default function AdminPage() {
   };
 
   const handleBulkToggleStock = async (productIds: string[], inStock: boolean) => {
+    if (loading || dashboardError || logoutStarted.current) return;
     try {
       const res = await fetch('/api/admin', {
         method: 'PATCH',
@@ -772,8 +728,22 @@ export default function AdminPage() {
     }
   }, [mobileStage, ordersCol0, ordersCol1, ordersCol2, ordersCol3, filteredOrders]);
 
+  if (locking) return (
+    <main className="p-6" role="status">
+      {signOutError ? (
+        <>Sign-out could not be confirmed. <button className="underline" onClick={handleLogout}>Retry sign-out</button></>
+      ) : 'Signing out…'}
+    </main>
+  );
+
   return (
     <div className="min-h-screen bg-[#faf8ff] text-[#131b2e] antialiased flex flex-col font-sans overflow-x-hidden">
+      {dashboardError && (
+        <aside className="p-3 bg-amber-100" role="status">
+          The dashboard could not refresh. Any displayed data may be out of date.{' '}
+          <button className="underline" onClick={loadDashboardData}>Retry</button>
+        </aside>
+      )}
       {/* 80mm Hidden Print Container */}
       {printOrder && (
         <div id="thermal-print-slip" className="hidden">
@@ -862,7 +832,7 @@ export default function AdminPage() {
       {syncToast && (
         <div className="fixed top-16 lg:top-20 right-4 lg:right-6 z-50 bg-[#143B0D] text-white text-xs px-4 py-2.5 rounded-xl shadow-lg border border-[#76CA3E] flex items-center gap-2 max-w-sm">
           <CheckCircle className="w-4 h-4 text-[#97F5CC] shrink-0" />
-          <span>{syncToast}</span>
+          <span role="status">{syncToast}</span>
         </div>
       )}
 
@@ -918,8 +888,16 @@ export default function AdminPage() {
           {/* ZONE 2: ORDERS MANAGEMENT BOARD & DETAIL INSPECTOR */}
           {/* ==================================================================== */}
           {mobileTab === 'orders' && (
+            <>
+            <div className="flex gap-3 p-2 text-sm">
+              <span>Order history page {historyPage}</span>
+              <button className="underline disabled:opacity-50" disabled={historyPage <= 1} onClick={() => setHistoryPage((page) => page - 1)}>Previous</button>
+              <button className="underline disabled:opacity-50" disabled={!hasMoreHistory} onClick={() => setHistoryPage((page) => page + 1)}>Next</button>
+            </div>
             <AdminOrdersView
-              orders={orders}
+              orders={displayedOrders}
+              assignableRiders={assignableRiders.filter((rider) => rider.isActive)}
+              pendingStatuses={pendingStatuses}
               onUpdateStatus={handleUpdateOrderStatus}
               onAssignRider={handleAssignRider}
               onCancelOrder={handleCancelOrder}
@@ -930,6 +908,7 @@ export default function AdminPage() {
               initialSelectedOrderId={inspectedOrderId}
               onClearSelectedOrder={() => setInspectedOrderId(null)}
             />
+            </>
           )}
 
           {/* ==================================================================== */}
@@ -1071,7 +1050,7 @@ export default function AdminPage() {
           {/* ==================================================================== */}
           {/* ZONE 7: FINANCIAL REPORTS & REVENUE DAYBOOK */}
           {/* ==================================================================== */}
-          {mobileTab === 'revenue' && <AdminReportsView orders={orders} />}
+          {mobileTab === 'revenue' && <AdminReportsView />}
 
           {/* ==================================================================== */}
           {/* ZONE 8: CUSTOMER DIRECTORY & PROFILES */}
@@ -1099,17 +1078,17 @@ export default function AdminPage() {
           {/* ==================================================================== */}
           {/* ZONE 10: DELIVERY GEOFENCED ZONES & TIME SLOTS */}
           {/* ==================================================================== */}
-          {mobileTab === 'zones' && <AdminZonesSlotsView />}
+          {mobileTab === 'zones' && <p className="p-4 text-sm text-slate-700">Delivery zone and slot editing is unavailable in this dashboard.</p>}
 
           {/* ==================================================================== */}
           {/* ZONE 11: COUPONS & PROMOTIONAL OFFERS */}
           {/* ==================================================================== */}
-          {mobileTab === 'coupons' && <AdminCouponsView />}
+          {mobileTab === 'coupons' && <p className="p-4 text-sm text-slate-700">Coupon editing is unavailable in this dashboard.</p>}
 
           {/* ==================================================================== */}
           {/* ZONE 12: BANNERS & CONTENT MERCHANDISING */}
           {/* ==================================================================== */}
-          {mobileTab === 'banners' && <AdminBannersView />}
+          {mobileTab === 'banners' && <p className="p-4 text-sm text-slate-700">Banner editing is unavailable in this dashboard.</p>}
 
           {/* ==================================================================== */}
           {/* ZONE 13: STORE SETTINGS & KIOSK HARDWARE */}
@@ -1137,7 +1116,7 @@ export default function AdminPage() {
           {/* ==================================================================== */}
           {/* ZONE 14: STAFF ROLES & SECURITY AUDIT LOG */}
           {/* ==================================================================== */}
-          {mobileTab === 'roles' && <AdminRolesView />}
+          {mobileTab === 'roles' && <p className="p-4 text-sm text-slate-700">Role and audit management is unavailable in this dashboard.</p>}
         </div>
       </AdminLayoutShell>
     </div>

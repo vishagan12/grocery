@@ -1,7 +1,10 @@
 'use client';
 
+import dynamic from 'next/dynamic';
+
 import React, { useState, useEffect } from 'react';
 import { useStore } from '@/context/StoreContext';
+import { supabase } from '@/lib/supabase';
 import { products } from '@/data/products';
 import {
   ChevronLeft,
@@ -26,7 +29,6 @@ import {
   ChevronRight,
   Check,
   Copy,
-  Plus,
   Trash2,
   ExternalLink,
   MessageCircle,
@@ -47,9 +49,17 @@ type SubView =
   | 'privacy'
   | 'notifications';
 
+const LoginModal = dynamic(() => import('./LoginModal'), { ssr: false });
+
 export default function ProfilePage() {
-  const { state, dispatch, showToast } = useStore();
+  const { state } = useStore();
+  return <AccountProfile key={state.userId ?? 'guest'} />;
+}
+
+function AccountProfile() {
+  const { state, dispatch, showToast, deleteAddress } = useStore();
   const lang = state.lang;
+  const [loginOpen, setLoginOpen] = useState(false);
 
   // Active sub-view inside the profile
   const [subView, setSubView] = useState<SubView>('none');
@@ -61,17 +71,24 @@ export default function ProfilePage() {
   }, [subView]);
 
   // Editable Identity fields
-  const [name, setName] = useState(state.userName || 'Vishagan');
-  const [phone, setPhone] = useState(state.loginPhone || '+91-6379398981');
-  const [dob, setDob] = useState(state.userDob || '12 Dec 2006');
+  const [name, setName] = useState(state.userName || '');
+  const [phone, setPhone] = useState(state.loginPhone || '');
+  const [dob, setDob] = useState(state.userDob || '');
 
-  // Address Book state
-  const [addresses, setAddresses] = useState<any[]>([]);
-  const [newAddrTag, setNewAddrTag] = useState('Home');
-  const [newAddrHouse, setNewAddrHouse] = useState('');
-  const [newAddrStreet, setNewAddrStreet] = useState('');
-  const [newAddrPincode, setNewAddrPincode] = useState('625020');
-  const [showAddAddrForm, setShowAddAddrForm] = useState(false);
+  const [profileSource, setProfileSource] = useState(() => ({
+    id: state.userId, name: state.userName, phone: state.loginPhone, dob: state.userDob,
+  }));
+  if (
+    profileSource.id !== state.userId || profileSource.name !== state.userName ||
+    profileSource.phone !== state.loginPhone || profileSource.dob !== state.userDob
+  ) {
+    setProfileSource({ id: state.userId, name: state.userName, phone: state.loginPhone, dob: state.userDob });
+    setName(state.userName || '');
+    setPhone(state.loginPhone || '');
+    setDob(state.userDob || '');
+  }
+
+  const addresses = state.savedAddresses;
 
   // GST State
   const [businessName, setBusinessName] = useState('');
@@ -79,7 +96,7 @@ export default function ProfilePage() {
 
   // Payment settings state
   const [selectedPaymentPref, setSelectedPaymentPref] = useState<'upi' | 'cod'>('upi');
-  const [upiId, setUpiId] = useState('vishagan@oksbi');
+  const [upiId, setUpiId] = useState('');
 
   // Notification Toggles state
   const [notifWhatsApp, setNotifWhatsApp] = useState(true);
@@ -92,46 +109,18 @@ export default function ProfilePage() {
     { code: 'FIRST10', desc: '10% off, up to ₹100', expires: 'Minimum subtotal ₹299' },
   ];
 
-  // Load saved state from localStorage
-  useEffect(() => {
-    try {
-      const savedGst = localStorage.getItem('sriAmmaGst');
-      if (savedGst) {
-        const parsed = JSON.parse(savedGst);
-        setBusinessName(parsed.businessName || '');
-        setGstin(parsed.gstin || '');
-      }
-
-      const savedAddresses = localStorage.getItem('sriAmmaAddresses');
-      if (savedAddresses) {
-        setAddresses(JSON.parse(savedAddresses));
-      }
-
-      const savedNotifs = localStorage.getItem('sriAmmaNotifs');
-      if (savedNotifs) {
-        const parsed = JSON.parse(savedNotifs);
-        setNotifWhatsApp(parsed.whatsapp ?? true);
-        setNotifSms(parsed.sms ?? true);
-        setNotifOffers(parsed.offers ?? false);
-      }
-
-      const savedPay = localStorage.getItem('sriAmmaPayPref');
-      if (savedPay) {
-        const parsed = JSON.parse(savedPay);
-        setSelectedPaymentPref(parsed.pref || 'upi');
-        setUpiId(parsed.upiId || 'vishagan@oksbi');
-      }
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  // Save Identity Edits
-  const handleSaveIdentity = (e: React.FormEvent) => {
+  const handleSaveIdentity = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!state.userId) { setLoginOpen(true); return; }
+    const { data, error } = await supabase.auth.updateUser({ data: { full_name: name, dob } });
+    if (error || data.user?.id !== state.userId) {
+      showToast('Could not save profile information');
+      return;
+    }
     dispatch({
       type: 'SET_LOGIN',
-      phone,
+      userId: state.userId,
+      phone: state.loginPhone,
       name,
       dob,
       loggedIn: true,
@@ -140,67 +129,34 @@ export default function ProfilePage() {
     showToast('Profile information updated successfully');
   };
 
-  // Add Address Handler
-  const handleAddAddress = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newAddrHouse || !newAddrStreet) return;
-    const newEntry = {
-      id: `addr-${Date.now()}`,
-      tag: newAddrTag,
-      house: newAddrHouse,
-      street: newAddrStreet,
-      city: 'Madurai',
-      pincode: newAddrPincode || '625020',
-      landmark: '',
-      isDefault: false,
-    };
-    const updated = [...addresses, newEntry];
-    setAddresses(updated);
-    localStorage.setItem('sriAmmaAddresses', JSON.stringify(updated));
-    setNewAddrHouse('');
-    setNewAddrStreet('');
-    setShowAddAddrForm(false);
-    showToast('New address saved to Address Book');
-  };
-
-  const handleDeleteAddress = (id: string) => {
-    const updated = addresses.filter((a) => a.id !== id);
-    setAddresses(updated);
-    localStorage.setItem('sriAmmaAddresses', JSON.stringify(updated));
-    showToast('Address removed');
+  const handleDeleteAddress = async (id: string) => {
+    try {
+      await deleteAddress(id);
+      showToast('Address removed');
+    } catch {
+      showToast('Could not remove this address');
+    }
   };
 
   const handleSaveGst = (e: React.FormEvent) => {
     e.preventDefault();
-    localStorage.setItem('sriAmmaGst', JSON.stringify({ businessName, gstin }));
-    showToast('GST details saved successfully');
+    showToast('GST details saved for this visit');
     setSubView('none');
   };
 
   const handleSavePaymentPref = (pref: 'upi' | 'cod') => {
     setSelectedPaymentPref(pref);
-    localStorage.setItem('sriAmmaPayPref', JSON.stringify({ pref, upiId }));
     showToast(`Default payment preference set to ${pref === 'upi' ? 'UPI' : 'Cash on Delivery'}`);
   };
 
   const handleToggleNotif = (type: 'whatsapp' | 'sms' | 'offers') => {
-    let nextWhatsApp = notifWhatsApp;
-    let nextSms = notifSms;
-    let nextOffers = notifOffers;
     if (type === 'whatsapp') {
-      nextWhatsApp = !notifWhatsApp;
-      setNotifWhatsApp(nextWhatsApp);
+      setNotifWhatsApp(!notifWhatsApp);
     } else if (type === 'sms') {
-      nextSms = !notifSms;
-      setNotifSms(nextSms);
+      setNotifSms(!notifSms);
     } else if (type === 'offers') {
-      nextOffers = !notifOffers;
-      setNotifOffers(nextOffers);
+      setNotifOffers(!notifOffers);
     }
-    localStorage.setItem(
-      'sriAmmaNotifs',
-      JSON.stringify({ whatsapp: nextWhatsApp, sms: nextSms, offers: nextOffers })
-    );
     showToast('Notification preference updated');
   };
 
@@ -244,30 +200,23 @@ export default function ProfilePage() {
     }
   };
 
-  const handleLogoutToggle = () => {
-    dispatch({ type: 'LOGOUT' });
-    showToast('Logged out of your profile');
-  };
-
-  const handleLogBackIn = () => {
-    dispatch({
-      type: 'SET_LOGIN',
-      phone: '+91-6379398981',
-      name: 'Vishagan',
-      dob: '12 Dec 2006',
-      loggedIn: true,
-    });
-    setName('Vishagan');
-    setPhone('+91-6379398981');
-    setDob('12 Dec 2006');
-    showToast('Logged back in as Vishagan');
+  const handleLogoutToggle = async () => {
+    try {
+      const res = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'logout' }) });
+      if (!res.ok) throw new Error();
+      dispatch({ type: 'LOGOUT' });
+      showToast(lang === 'ta' ? 'வெளியேறிவிட்டீர்கள்' : 'Signed out');
+    } catch {
+      showToast(lang === 'ta' ? 'மீண்டும் முயலவும்' : 'Could not sign out. Try again.');
+    }
   };
 
   // Products currently in wishlist
-  const wishlistedItems = products.filter((p) => state.wishlist.includes(p.id));
+  const wishlistedItems = state.catalog.filter((p) => state.wishlist.includes(p.id));
 
   return (
     <div className="min-h-screen bg-slate-50 pb-28 pt-2">
+      {loginOpen && <LoginModal onClose={() => setLoginOpen(false)} />}
       <div className="w-full max-w-xl mx-auto bg-white rounded-2xl shadow-sm border border-slate-200/80 flex flex-col overflow-hidden my-2 sm:my-4">
         {/* A. Top Sticky Bar */}
         <div className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-100 px-4 py-3.5 flex items-center justify-between">
@@ -331,7 +280,7 @@ export default function ProfilePage() {
                     type="tel"
                     required
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
+                    readOnly
                     className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 font-semibold focus:outline-none focus:border-apple"
                   />
                 </div>
@@ -369,7 +318,7 @@ export default function ProfilePage() {
                 <button
                   type="button"
                   onClick={() => setSubView('none')}
-                  className="text-xs font-bold text-brand-primary"
+                  className="text-xs font-bold text-brand-deep"
                 >
                   {lang === 'ta' ? 'சுயவிவரத்திற்கு திரும்பு' : 'Back to Profile'}
                 </button>
@@ -392,7 +341,7 @@ export default function ProfilePage() {
                     <span>WhatsApp: +91 63793 98981 (Instant Order Help)</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Info className="w-4 h-4 text-slate-400" />
+                    <Info className="w-4 h-4 text-slate-600" />
                     <span>Operating Hours: 8:00 AM – 9:30 PM (All 7 Days)</span>
                   </div>
                 </div>
@@ -418,7 +367,7 @@ export default function ProfilePage() {
                 <button
                   type="button"
                   onClick={() => setSubView('none')}
-                  className="text-xs font-bold text-brand-primary"
+                  className="text-xs font-bold text-brand-deep"
                 >
                   {lang === 'ta' ? 'சுயவிவரத்திற்கு திரும்பு' : 'Back to Profile'}
                 </button>
@@ -510,7 +459,7 @@ export default function ProfilePage() {
                 <button
                   type="button"
                   onClick={() => setSubView('none')}
-                  className="text-xs font-bold text-brand-primary"
+                  className="text-xs font-bold text-brand-deep"
                 >
                   {lang === 'ta' ? 'சுயவிவரத்திற்கு திரும்பு' : 'Back to Profile'}
                 </button>
@@ -518,7 +467,7 @@ export default function ProfilePage() {
 
               {state.orders.length === 0 ? (
                 <div className="text-center py-10 bg-slate-50 rounded-2xl border border-slate-200">
-                  <ShoppingBag className="w-10 h-10 text-slate-400 mx-auto mb-2" />
+                  <ShoppingBag className="w-10 h-10 text-slate-600 mx-auto mb-2" />
                   <p className="text-sm font-bold text-slate-700">No orders placed yet</p>
                   <p className="text-xs text-slate-500 mt-1 mb-4">
                     Your placed orders will show up here with live status tracking.
@@ -548,7 +497,7 @@ export default function ProfilePage() {
                         {order.items.length} items • ₹{order.total} •{' '}
                         {order.paymentMethod.toUpperCase()}
                       </p>
-                      <p className="text-[11px] text-slate-400 break-words">{order.address}</p>
+                      <p className="text-[11px] text-slate-600 break-words">{order.address}</p>
                       <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
                         <button
                           type="button"
@@ -593,7 +542,7 @@ export default function ProfilePage() {
                 <button
                   type="button"
                   onClick={() => setSubView('none')}
-                  className="text-xs font-bold text-brand-primary"
+                  className="text-xs font-bold text-brand-deep"
                 >
                   {lang === 'ta' ? 'சுயவிவரத்திற்கு திரும்பு' : 'Back to Profile'}
                 </button>
@@ -601,7 +550,7 @@ export default function ProfilePage() {
 
               {wishlistedItems.length === 0 ? (
                 <div className="text-center py-10 bg-slate-50 rounded-2xl border border-slate-200">
-                  <Heart className="w-10 h-10 text-slate-400 mx-auto mb-2" />
+                  <Heart className="w-10 h-10 text-slate-600 mx-auto mb-2" />
                   <p className="text-sm font-bold text-slate-700">Your wishlist is empty</p>
                   <p className="text-xs text-slate-500 mt-1 mb-4">
                     Tap the heart icon on any product to save it here.
@@ -661,7 +610,7 @@ export default function ProfilePage() {
                             dispatch({ type: 'TOGGLE_WISHLIST', productId: prod.id });
                             showToast('Item removed from wishlist');
                           }}
-                          className="p-1.5 text-slate-400 hover:text-rose-500 transition-colors"
+                          className="p-1.5 text-slate-600 hover:text-rose-500 transition-colors"
                           title="Remove"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -682,7 +631,7 @@ export default function ProfilePage() {
                 <button
                   type="button"
                   onClick={() => setSubView('none')}
-                  className="text-xs font-bold text-brand-primary"
+                  className="text-xs font-bold text-brand-deep"
                 >
                   {lang === 'ta' ? 'சுயவிவரத்திற்கு திரும்பு' : 'Back to Profile'}
                 </button>
@@ -708,9 +657,9 @@ export default function ProfilePage() {
                           )}
                         </div>
                         <p className="text-xs text-slate-600 mt-1 leading-snug">
-                          {addr.house}, {addr.street}
+                          {addr.houseNo}, {addr.street}
                         </p>
-                        <p className="text-[11px] text-slate-400 mt-0.5">
+                        <p className="text-[11px] text-slate-600 mt-0.5">
                           {addr.city} - {addr.pincode}
                         </p>
                       </div>
@@ -719,7 +668,7 @@ export default function ProfilePage() {
                       <button
                         type="button"
                         onClick={() => handleDeleteAddress(addr.id)}
-                        className="text-slate-400 hover:text-rose-500 p-1"
+                        className="text-slate-600 hover:text-rose-500 p-1"
                         title="Delete address"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -729,78 +678,13 @@ export default function ProfilePage() {
                 ))}
               </div>
 
-              {!showAddAddrForm ? (
-                <button
-                  type="button"
-                  onClick={() => setShowAddAddrForm(true)}
-                  className="w-full border-2 border-dashed border-slate-200 hover:border-apple text-slate-600 hover:text-apple py-3 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Add New Address</span>
-                </button>
-              ) : (
-                <form
-                  onSubmit={handleAddAddress}
-                  className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-900">New Address Details</span>
-                    <button
-                      type="button"
-                      onClick={() => setShowAddAddrForm(false)}
-                      className="text-xs text-slate-500 font-bold"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    {['Home', 'Work', 'Other'].map((tag) => (
-                      <button
-                        key={tag}
-                        type="button"
-                        onClick={() => setNewAddrTag(tag)}
-                        className={`py-1.5 text-xs font-bold rounded-xl border transition-all ${
-                          newAddrTag === tag
-                            ? 'bg-apple text-white border-apple'
-                            : 'bg-white text-slate-700 border-slate-200'
-                        }`}
-                      >
-                        {tag}
-                      </button>
-                    ))}
-                  </div>
-                  <input
-                    type="text"
-                    required
-                    placeholder="House / Flat / Door Number"
-                    value={newAddrHouse}
-                    onChange={(e) => setNewAddrHouse(e.target.value)}
-                    className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-medium focus:outline-none focus:border-apple"
-                  />
-                  <input
-                    type="text"
-                    required
-                    placeholder="Street / Area / Road Name"
-                    value={newAddrStreet}
-                    onChange={(e) => setNewAddrStreet(e.target.value)}
-                    className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-medium focus:outline-none focus:border-apple"
-                  />
-                  <input
-                    type="text"
-                    required
-                    placeholder="Pincode (e.g. 625020)"
-                    value={newAddrPincode}
-                    onChange={(e) => setNewAddrPincode(e.target.value)}
-                    className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-medium focus:outline-none focus:border-apple"
-                  />
-                  <button
-                    type="submit"
-                    className="w-full bg-brand-primary text-white py-2.5 rounded-xl text-xs font-bold"
-                  >
-                    Save Address
-                  </button>
-                </form>
-              )}
+              <button
+                type="button"
+                onClick={() => dispatch({ type: 'SET_PAGE', page: 'checkout' })}
+                className="w-full py-3 rounded-2xl text-xs font-bold text-brand-deep"
+              >
+                Add an address at checkout
+              </button>
             </div>
           )}
 
@@ -812,7 +696,7 @@ export default function ProfilePage() {
                 <button
                   type="button"
                   onClick={() => setSubView('none')}
-                  className="text-xs font-bold text-brand-primary"
+                  className="text-xs font-bold text-brand-deep"
                 >
                   {lang === 'ta' ? 'சுயவிவரத்திற்கு திரும்பு' : 'Back to Profile'}
                 </button>
@@ -868,7 +752,7 @@ export default function ProfilePage() {
                 <button
                   type="button"
                   onClick={() => setSubView('none')}
-                  className="text-xs font-bold text-brand-primary"
+                  className="text-xs font-bold text-brand-deep"
                 >
                   {lang === 'ta' ? 'சுயவிவரத்திற்கு திரும்பு' : 'Back to Profile'}
                 </button>
@@ -887,7 +771,7 @@ export default function ProfilePage() {
                         </span>
                       </div>
                       <p className="text-xs text-slate-700 font-semibold mt-1.5">{c.desc}</p>
-                      <p className="text-[10px] text-slate-400 mt-0.5">{c.expires}</p>
+                      <p className="text-[10px] text-slate-600 mt-0.5">{c.expires}</p>
                     </div>
                     <button
                       type="button"
@@ -913,7 +797,7 @@ export default function ProfilePage() {
                 <button
                   type="button"
                   onClick={() => setSubView('none')}
-                  className="text-xs font-bold text-brand-primary"
+                  className="text-xs font-bold text-brand-deep"
                 >
                   {lang === 'ta' ? 'சுயவிவரத்திற்கு திரும்பு' : 'Back to Profile'}
                 </button>
@@ -946,7 +830,7 @@ export default function ProfilePage() {
                 <button
                   type="button"
                   onClick={() => setSubView('none')}
-                  className="text-xs font-bold text-brand-primary"
+                  className="text-xs font-bold text-brand-deep"
                 >
                   {lang === 'ta' ? 'சுயவிவரத்திற்கு திரும்பு' : 'Back to Profile'}
                 </button>
@@ -981,7 +865,7 @@ export default function ProfilePage() {
                 <button
                   type="button"
                   onClick={() => setSubView('none')}
-                  className="text-xs font-bold text-brand-primary"
+                  className="text-xs font-bold text-brand-deep"
                 >
                   {lang === 'ta' ? 'சுயவிவரத்திற்கு திரும்பு' : 'Back to Profile'}
                 </button>
@@ -1058,21 +942,21 @@ export default function ProfilePage() {
                 {state.isLoggedIn ? (
                   <div className="flex items-center gap-5 text-sm text-slate-500 mt-1 flex-wrap">
                     <div className="flex items-center gap-1.5">
-                      <Phone className="w-4 h-4 text-slate-400" />
+                      <Phone className="w-4 h-4 text-slate-600" />
                       <span>{phone}</span>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      <Cake className="w-4 h-4 text-slate-400" />
+                      <Cake className="w-4 h-4 text-slate-600" />
                       <span>{dob}</span>
                     </div>
                   </div>
                 ) : (
                   <button
                     type="button"
-                    onClick={handleLogBackIn}
-                    className="text-xs font-bold text-brand-primary hover:underline mt-1 inline-block"
+                    onClick={() => setLoginOpen(true)}
+                    className="text-xs font-bold text-brand-deep hover:underline mt-1 inline-block"
                   >
-                    {lang === 'ta' ? 'விஷாகன் ஆக உள்நுழையவும்' : 'Log in as Vishagan'}
+                    {lang === 'ta' ? 'உள்நுழைக' : 'Sign in'}
                   </button>
                 )}
               </div>
@@ -1080,43 +964,43 @@ export default function ProfilePage() {
               {/* C. Top 3 Rounded Square Action Cards */}
               <div className="grid grid-cols-3 gap-3 my-4">
                 {/* 1. Monthly List */}
-                <div
+                <button type="button"
                   onClick={() => dispatch({ type: 'SET_PAGE', page: 'monthly-list' })}
                   className="border border-slate-200 rounded-2xl p-3.5 flex flex-col items-center justify-center gap-2 bg-white hover:border-brand-primary cursor-pointer transition-colors shadow-2xs group"
                 >
-                  <div className="w-9 h-9 rounded-full bg-slate-100 group-hover:bg-emerald-50 flex items-center justify-center text-slate-700 group-hover:text-brand-primary transition-colors">
+                  <div className="w-9 h-9 rounded-full bg-slate-100 group-hover:bg-emerald-50 flex items-center justify-center text-slate-700 group-hover:text-brand-deep transition-colors">
                     <ClipboardList className="w-4 h-4" />
                   </div>
                   <span className="text-xs font-bold text-slate-800 text-center leading-tight">
                     {lang === 'ta' ? 'மாத மளிகை' : 'Monthly List'}
                   </span>
-                </div>
+                </button>
 
                 {/* 2. Support */}
-                <div
+                <button type="button"
                   onClick={() => setSubView('support')}
                   className="border border-slate-200 rounded-2xl p-3.5 flex flex-col items-center justify-center gap-2 bg-white hover:border-brand-primary cursor-pointer transition-colors shadow-2xs group"
                 >
-                  <div className="w-9 h-9 rounded-full bg-slate-100 group-hover:bg-emerald-50 flex items-center justify-center text-slate-700 group-hover:text-brand-primary transition-colors">
+                  <div className="w-9 h-9 rounded-full bg-slate-100 group-hover:bg-emerald-50 flex items-center justify-center text-slate-700 group-hover:text-brand-deep transition-colors">
                     <MessageSquareText className="w-4 h-4" />
                   </div>
                   <span className="text-xs font-bold text-slate-800 text-center leading-tight">
                     {lang === 'ta' ? 'உதவி மையம்' : 'Support'}
                   </span>
-                </div>
+                </button>
 
                 {/* 3. Payments */}
-                <div
+                <button type="button"
                   onClick={() => setSubView('payments')}
                   className="border border-slate-200 rounded-2xl p-3.5 flex flex-col items-center justify-center gap-2 bg-white hover:border-brand-primary cursor-pointer transition-colors shadow-2xs group"
                 >
-                  <div className="w-9 h-9 rounded-full bg-slate-100 group-hover:bg-emerald-50 flex items-center justify-center text-slate-700 group-hover:text-brand-primary transition-colors">
+                  <div className="w-9 h-9 rounded-full bg-slate-100 group-hover:bg-emerald-50 flex items-center justify-center text-slate-700 group-hover:text-brand-deep transition-colors">
                     <CreditCard className="w-4 h-4" />
                   </div>
                   <span className="text-xs font-bold text-slate-800 text-center leading-tight">
                     {lang === 'ta' ? 'கட்டணம்' : 'Payments'}
                   </span>
-                </div>
+                </button>
               </div>
 
               {/* D. Language Preferences Card */}
@@ -1146,7 +1030,7 @@ export default function ProfilePage() {
 
               {/* SECTION 1: YOUR INFORMATION */}
               <div>
-                <h3 className="text-xs font-bold tracking-wider uppercase text-slate-400 mb-2">
+                <h3 className="text-xs font-bold tracking-wider uppercase text-slate-600 mb-2">
                   {lang === 'ta' ? 'உங்கள் விவரங்கள்' : 'YOUR INFORMATION'}
                 </h3>
                 <div className="divide-y divide-slate-100">
@@ -1162,7 +1046,7 @@ export default function ProfilePage() {
                     <span className="text-[15px] font-medium text-slate-800 flex-1 ml-3.5 text-left">
                       {lang === 'ta' ? 'உங்கள் ஆர்டர்கள்' : 'Your orders'}
                     </span>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
                   </button>
 
                   {/* Your wishlist */}
@@ -1177,7 +1061,7 @@ export default function ProfilePage() {
                     <span className="text-[15px] font-medium text-slate-800 flex-1 ml-3.5 text-left">
                       {lang === 'ta' ? 'விருப்பப்பட்டியல்' : 'Your wishlist'} ({state.wishlist.length})
                     </span>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
                   </button>
 
                   {/* Address book */}
@@ -1192,7 +1076,7 @@ export default function ProfilePage() {
                     <span className="text-[15px] font-medium text-slate-800 flex-1 ml-3.5 text-left">
                       {lang === 'ta' ? 'முகவரி புத்தகம்' : 'Address book'}
                     </span>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
                   </button>
 
                   {/* GST details */}
@@ -1207,14 +1091,14 @@ export default function ProfilePage() {
                     <span className="text-[15px] font-medium text-slate-800 flex-1 ml-3.5 text-left">
                       {lang === 'ta' ? 'GST விவரங்கள்' : 'GST details'}
                     </span>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
                   </button>
                 </div>
               </div>
 
               {/* SECTION 2: PAYMENT AND COUPONS */}
               <div>
-                <h3 className="text-xs font-bold tracking-wider uppercase text-slate-400 mb-2">
+                <h3 className="text-xs font-bold tracking-wider uppercase text-slate-600 mb-2">
                   {lang === 'ta' ? 'கட்டணம் & கூப்பன்கள்' : 'PAYMENT AND COUPONS'}
                 </h3>
                 <div className="divide-y divide-slate-100">
@@ -1230,7 +1114,7 @@ export default function ProfilePage() {
                     <span className="text-[15px] font-medium text-slate-800 flex-1 ml-3.5 text-left">
                       {lang === 'ta' ? 'கட்டண அமைப்புகள்' : 'Payment settings'}
                     </span>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
                   </button>
 
                   {/* Your collected rewards / Coupons */}
@@ -1245,14 +1129,14 @@ export default function ProfilePage() {
                     <span className="text-[15px] font-medium text-slate-800 flex-1 ml-3.5 text-left">
                       {lang === 'ta' ? 'கூப்பன்கள் & சலுகைகள்' : 'Your collected rewards / Coupons'}
                     </span>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
                   </button>
                 </div>
               </div>
 
               {/* SECTION 3: OTHER INFORMATION */}
               <div>
-                <h3 className="text-xs font-bold tracking-wider uppercase text-slate-400 mb-2">
+                <h3 className="text-xs font-bold tracking-wider uppercase text-slate-600 mb-2">
                   {lang === 'ta' ? 'மற்ற விவரங்கள்' : 'OTHER INFORMATION'}
                 </h3>
                 <div className="divide-y divide-slate-100">
@@ -1268,7 +1152,7 @@ export default function ProfilePage() {
                     <span className="text-[15px] font-medium text-slate-800 flex-1 ml-3.5 text-left">
                       {lang === 'ta' ? 'செயலியை பகிரவும்' : 'Share the app'}
                     </span>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
                   </button>
 
                   {/* About us */}
@@ -1283,7 +1167,7 @@ export default function ProfilePage() {
                     <span className="text-[15px] font-medium text-slate-800 flex-1 ml-3.5 text-left">
                       {lang === 'ta' ? 'எங்களைப் பற்றி' : 'About us'}
                     </span>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
                   </button>
 
                   {/* Account privacy */}
@@ -1298,7 +1182,7 @@ export default function ProfilePage() {
                     <span className="text-[15px] font-medium text-slate-800 flex-1 ml-3.5 text-left">
                       {lang === 'ta' ? 'கணக்கு பாதுகாப்பு' : 'Account privacy'}
                     </span>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
                   </button>
 
                   {/* Notification preferences */}
@@ -1313,7 +1197,7 @@ export default function ProfilePage() {
                     <span className="text-[15px] font-medium text-slate-800 flex-1 ml-3.5 text-left">
                       {lang === 'ta' ? 'அறிவிப்பு அமைப்புகள்' : 'Notification preferences'}
                     </span>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
                   </button>
 
                   {/* Log out / Log back in */}
@@ -1329,21 +1213,21 @@ export default function ProfilePage() {
                       <span className="text-[15px] font-medium text-rose-600 flex-1 ml-3.5 text-left">
                         {lang === 'ta' ? 'வெளியேறு' : 'Log out'}
                       </span>
-                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                      <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
                     </button>
                   ) : (
                     <button
                       type="button"
-                      onClick={handleLogBackIn}
+                      onClick={() => setLoginOpen(true)}
                       className="w-full py-3 flex items-center justify-between hover:bg-slate-50/70 transition-colors rounded-xl px-1"
                     >
-                      <div className="w-9 h-9 rounded-full bg-emerald-50 flex items-center justify-center text-brand-primary shrink-0">
+                      <div className="w-9 h-9 rounded-full bg-emerald-50 flex items-center justify-center text-brand-deep shrink-0">
                         <Check className="w-4 h-4" />
                       </div>
-                      <span className="text-[15px] font-medium text-brand-primary flex-1 ml-3.5 text-left">
-                        {lang === 'ta' ? 'விஷாகன் ஆக உள்நுழையவும்' : 'Log back in as Vishagan'}
+                      <span className="text-[15px] font-medium text-brand-deep flex-1 ml-3.5 text-left">
+                        {lang === 'ta' ? 'உள்நுழைக' : 'Sign in with your phone'}
                       </span>
-                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                      <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
                     </button>
                   )}
                 </div>

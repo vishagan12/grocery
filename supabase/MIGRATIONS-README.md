@@ -1,5 +1,36 @@
 # Supabase Database Migrations & Security Hardening Guide
 
+## Current lineage and rollout
+
+The pre-December SQL below is historical. It assumes pre-existing application tables and differs from the two ledger entries verified on staging. Keep the older files for history and avoid replaying them against an existing hosted database.
+
+| Database | Safe starting point |
+| --- | --- |
+| New Supabase instance | Apply [the schema-only application checkpoint](baseline/20261202053136_application.sql) after Supabase creates Auth and Storage. Then apply the forward files with prefixes `20261204` and `20261205` in filename order. The checkpoint requires an empty application schema. |
+| Existing staging-equivalent database | Compare the real schema and migration ledger with [the audit](../docs/production-readiness/database.md). Start with the forward files with prefixes `20261204` and `20261205` after an approved reconciliation of the historical ledger. Existing unrecorded migration versions require review before any ledger write. |
+| Disposable PostgreSQL 17 | Apply [the test-only platform fixture](tests/platform-fixture.sql) before the checkpoint. Apply the forward files and run [the foundation checks](tests/database-foundation.sql) and [the security boundary checks](tests/security-boundaries.sql). The platform fixture uses synthetic Auth/Storage objects and is intended solely for isolated PostgreSQL. |
+
+1. Before rollout, confirm target identity and backup restore, then run [the read-only preflight](tests/migration-preflight.sql). Check the variant table size and stop on any nonzero invalid or duplicate count. The migrations preserve existing records. On a large production variant table, review unique-index build duration on a restored copy and use a separately reviewed concurrent index build before attaching the constraint if needed.
+2. Expand integrity and revoke excess table grants, validate the new constraints, then remove the old profile foreign keys and exact redundant indexes. The Auth foreign keys preserve signed-in checkout, optional guest ownership and address deletion with the Auth account. `profiles` remains optional. Keep write requests bounded during the lock-sensitive changes.
+3. Install the service-only write contracts and idempotency change before deploying the updated application. The order RPC keeps its existing name and signature. Legacy orders can be replayed under the existing owner checks. New orders also require an equivalent request. The receipt function persists verified delivery metadata without changing any payment or fulfillment state.
+4. Use the Supabase SDK/PostgREST for application traffic. Use a direct connection or session-mode pooler for schema tools and backups. Confirm the production connection limit and active sessions before upgrades. Transaction pooling and additional application pools are unnecessary for these HTTP paths. [Supabase connection guidance](https://supabase.com/docs/guides/database/connecting-to-postgres)
+
+For a Supabase CLI version supporting explicit URL targets, generate client types against the **migrated isolated database** with `supabase gen types typescript --remote=<isolated-postgres-url> --schema public`. [Supabase type generation](https://supabase.com/docs/guides/api/rest/generating-types)
+
+Run `node supabase/tests/order-concurrency.cjs` against the migrated disposable database with the `pg` driver available and `AMMAN_DB_TEST_URL` set to its loopback connection string. The test checks independent connections and leaves synthetic records in the disposable database. Run `node supabase/tests/infrastructure-concurrency.cjs` the same way to verify catalog revisions and staff order races.
+
+Apply the rider security migration before using the updated rider API. Its RPC keeps the same signature and requires an active profile and an assigned order. A verified rider may record collection when delivering a COD order. Provider settlement stays independent.
+
+Apply the storefront revision and admin dispatch migrations before shipping the infrastructure build. Start with `CATALOG_REDIS_CACHE=0`, then enable it in the migrated preview. Disable the flag if Redis or cache behavior degrades. The application falls back to direct catalog reads. Admin order transitions require the new RPC.
+
+Apply the three independent-review migrations before its application build. They preserve the checkout signature and existing retries, add transactional inventory, and install scoped reporting and audit contracts. Explicit replacement of an active rider requires the previously displayed rider ID. Retention uses the existing 90-day audit window when maintenance is invoked. The rollout applies no log cleanup by itself. Run [the independent-review checks](tests/independent-review.sql) against both supported `pg_trgm` schema layouts.
+
+Rollback by restoring a compatible application artifact while retaining the forward schema. Verify rider delivery against its revised RPC contract before reopening operations. Reintroducing profile foreign keys would fail for new owners who have no profile. Use a reviewed forward repair for schema defects. Exact definitions for any removed indexes remain in the checkpoint. A backup restore or migration-ledger repair is a separate approved operation.
+
+## Historical rollout notes
+
+The remaining sections document the earlier hardening rollout. Use the current lineage above for new deployments.
+
 **Project:** Sri Amman Supermarket (Madurai)  
 **Branch:** `backend-hardening`  
 **Target:** Supabase PostgreSQL Database (Staging / Production)  
@@ -123,16 +154,14 @@ To protect against catastrophic data loss or accidental corruptions, maintain we
    0 2 * * 0 cd /path/to/amman-grocery-demo && DATABASE_URL="..." ./scripts/db-backup.sh >> ./backups/cron.log 2>&1
    ```
 
-### Restore Verification Test
-Always test backup restorability against a staging database or local Supabase/Docker instance:
+### Restore verification
+
+Restore into a new, empty disposable database. Confirm the archive source and ensure the same application roles exist before restoring grants. A PostgreSQL archive does not contain Storage object bodies, provider credentials, or project settings. Keep those dependencies in the separate Supabase recovery plan.
 
 ```bash
-# 1. Inspect archive contents
-pg_restore -l backups/supabase_backup_latest.dump | head -n 30
-
-# 2. Dry-run restore
-pg_restore --clean --if-exists --no-owner --no-privileges -d "$TEST_DATABASE_URL" backups/supabase_backup_latest.dump --schema=public --dry-run
-
-# 3. Perform actual restore into target test database
-pg_restore --clean --if-exists --no-owner --no-privileges -d "$TEST_DATABASE_URL" backups/supabase_backup_latest.dump
+pg_restore --list "${BACKUP_ARCHIVE}"
+pg_restore --exit-on-error --single-transaction --no-owner \
+  --dbname="${DISPOSABLE_DATABASE_URL}" "${BACKUP_ARCHIVE}"
 ```
+
+Verify record counts and run the database foundation, role-boundary and dispatch checks against the disposable restore before approving any hosted recovery. Use the same major version of the PostgreSQL client as the source. [PostgreSQL pg_restore](https://www.postgresql.org/docs/17/app-pgrestore.html)

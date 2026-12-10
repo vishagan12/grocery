@@ -1,9 +1,9 @@
 import React from 'react';
+import { DEFAULT_SHOP_COORDS } from '@/lib/geofence';
 
 export default function SeoSchema() {
   const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://sriammansupermarket.in';
-  const shopLat = Number(process.env.NEXT_PUBLIC_SHOP_LAT) || 9.963263;
-  const shopLng = Number(process.env.NEXT_PUBLIC_SHOP_LNG) || 78.158727;
+  const { lat: shopLat, lng: shopLng } = DEFAULT_SHOP_COORDS;
 
   const jsonLd = {
     '@context': 'https://schema.org',
@@ -56,7 +56,7 @@ export default function SeoSchema() {
   return (
     <script
       type="application/ld+json"
-      dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+      dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, '\\u003c') }}
     />
   );
 }

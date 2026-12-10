@@ -1,7 +1,7 @@
 // Sri Amman Supermarket Service Worker
 // Version-controlled PWA caching with offline fallback
 
-const CACHE_VERSION = 'sas-v1.0.1';
+const CACHE_VERSION = 'sas-v1.0.3';
 const STATIC_CACHE = `sas-static-${CACHE_VERSION}`;
 const PAGES_CACHE = `sas-pages-${CACHE_VERSION}`;
 
@@ -13,6 +13,7 @@ const PRECACHE_ASSETS = [
 
 // Routes that MUST NEVER be cached
 const NEVER_CACHE_PATTERNS = [
+  /^\/(admin|rider)(\/|$)/,
   /\/api\/auth/,
   /\/api\/orders/,
   /\/api\/admin/,
@@ -38,7 +39,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) => {
       return Promise.all(
         keys.map((key) => {
-          if (key !== STATIC_CACHE && key !== PAGES_CACHE) {
+          if (key.startsWith('sas-') && key !== STATIC_CACHE && key !== PAGES_CACHE) {
             return caches.delete(key);
           }
         })
@@ -68,17 +69,25 @@ self.addEventListener('fetch', (event) => {
 
   // 4. HTML Navigation requests (pages): Network-first with offline.html fallback
   if (req.mode === 'navigate') {
+    const publicPage = url.origin === self.location.origin && !url.search &&
+      (url.pathname === '/' || url.pathname === '/products');
+    if (!publicPage) return;
     event.respondWith(
       fetch(req)
-        .then((networkRes) => {
+        .then(async (networkRes) => {
           if (networkRes.status === 200) {
             const clone = networkRes.clone();
-            caches.open(PAGES_CACHE).then((cache) => cache.put(req, clone));
+            try {
+              const cache = await caches.open(PAGES_CACHE);
+              await cache.put(req, clone);
+            } catch {
+              // A storage failure should not block the network response.
+            }
           }
           return networkRes;
         })
         .catch(async () => {
-          const cached = await caches.match(req);
+          const cached = await (await caches.open(PAGES_CACHE)).match(req);
           if (cached) return cached;
           const fallback = await caches.match('/offline.html');
           return fallback || new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain' } });

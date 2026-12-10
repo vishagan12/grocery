@@ -1,6 +1,8 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import { useVisibleRefresh } from '@/hooks/useVisibleRefresh';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { parseRiderSession, signOutStaff } from '@/lib/staffSession';
 import { supabase } from '@/lib/supabase';
 import {
   Bike,
@@ -36,98 +38,147 @@ export default function RiderPage() {
   const [orders, setOrders] = useState<RiderOrder[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
-  const [notificationMsg, setNotificationMsg] = useState<string | null>(null);
+  const [hasLegacyUpdates, setHasLegacyUpdates] = useState(false);
+
+  const riderReadSequence = useRef(0);
+  const detailRequest = useRef(0);
+  const detailId = useRef<string | null>(null);
+  const [locking, setLocking] = useState(false);
+  const [signOutError, setSignOutError] = useState(false);
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [detailError, setDetailError] = useState(false);
+
+  const clearOrders = useCallback(() => {
+    detailRequest.current++;
+    detailId.current = null;
+    setOrders([]);
+    setActiveOrder(null);
+    setSelectedDetailOrder(null);
+  }, []);
+
+  const fetchDetail = useCallback(async (query: string) => {
+    const request = ++detailRequest.current;
+    setDetailError(false);
+    try {
+      const res = await fetch('/api/rider?' + query, { signal: AbortSignal.timeout(8000) });
+      const order = res.ok ? (await res.json()).order : null;
+      if (request !== detailRequest.current) return;
+      if (!order) throw new Error('Order unavailable');
+      detailId.current = order.id;
+      setSelectedDetailOrder(order);
+    } catch {
+      if (request !== detailRequest.current) return;
+      setSelectedDetailOrder(null);
+      setDetailError(true);
+    }
+  }, []);
+
+  const openDetail = (id: string) => {
+    detailId.current = id;
+    setSelectedDetailOrder(null);
+    setCurrentTab('detail');
+    void fetchDetail(new URLSearchParams({ id }).toString());
+  };
+  const closeDetail = () => {
+    detailRequest.current++;
+    detailId.current = null;
+    setSelectedDetailOrder(null);
+    setCurrentTab('home');
+  };
 
   // 1. Fetch Orders Scoped to Rider
   const fetchOrders = useCallback(async () => {
     if (!session) return;
+    const request = ++riderReadSequence.current;
     setIsSyncing(true);
 
     try {
-      const res = await fetch('/api/rider');
+      const res = await fetch('/api/rider', { signal: AbortSignal.timeout(8000) });
       if (res.ok) {
         const data = await res.json();
+        if (request !== riderReadSequence.current) return;
         const fetched: RiderOrder[] = data.orders || [];
         setOrders(fetched);
 
         // Find active in-transit order assigned to this rider
-        const ongoing = fetched.find((o) => o.status === 2 && o.assignedRiderPhone === session.phone);
+        const ongoing = fetched.find((o) => o.status === 2);
         setActiveOrder(ongoing || null);
 
-        // If viewing an order, refresh its state
-        if (selectedDetailOrder) {
-          const updated = fetched.find((o) => o.id === selectedDetailOrder.id);
-          if (updated) {
-            setSelectedDetailOrder((prev) => (prev ? { ...prev, ...updated } : updated));
-          }
+        if (detailId.current) await fetchDetail(new URLSearchParams({ id: detailId.current }).toString());
+      } else if (request === riderReadSequence.current) {
+        clearOrders();
+        setDetailError(true);
+        if (res.status === 401 || res.status === 403) {
+          try { sessionStorage.removeItem('sas_rider_session'); } catch {}
+          setSession(null);
         }
       }
     } catch {
-      console.warn('Network issue fetching rider orders');
-    } finally {
-      setIsSyncing(false);
-    }
-  }, [session, selectedDetailOrder]);
-
-  // 2. Offline Queue Sync (BUG-05)
-  const replayOfflineQueue = useCallback(async () => {
-    try {
-      const rawQueue = localStorage.getItem('sas_rider_pending_mutations');
-      if (!rawQueue) return;
-
-      const queue: Array<{ orderId: string; status: number; paymentCollectedMethod?: string }> =
-        JSON.parse(rawQueue);
-
-      if (queue.length === 0) return;
-
-      for (const item of queue) {
-        await fetch('/api/rider', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(item),
-        });
+      if (request === riderReadSequence.current && detailId.current) {
+        detailRequest.current++;
+        setSelectedDetailOrder(null);
+        setDetailError(true);
       }
-
-      localStorage.removeItem('sas_rider_pending_mutations');
-      setNotificationMsg('Offline delivery updates synced successfully.');
-      setTimeout(() => setNotificationMsg(null), 3000);
-      fetchOrders();
-    } catch {}
-  }, [fetchOrders]);
+    } finally {
+      if (request === riderReadSequence.current) setIsSyncing(false);
+    }
+  }, [session, clearOrders, fetchDetail]);
+  useVisibleRefresh(fetchOrders, Boolean(session) && isOnline);
 
   // 3. Session Initialization & Network listener
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      try {
-        const stored = sessionStorage.getItem('sas_rider_session');
-        if (stored) {
-          setSession(JSON.parse(stored));
-        }
-      } catch {}
+      const setup = window.setTimeout(() => {
+        setIsOnline(navigator.onLine);
+        try {
+          setHasLegacyUpdates(localStorage.getItem('sas_rider_pending_mutations') !== null);
+        } catch {}
+      }, 0);
+      const controller = new AbortController();
+      fetch('/api/rider?profile=1', { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) })
+        .then(async (response) => {
+          const profile = response.ok ? parseRiderSession((await response.json()).rider) : null;
+          if (controller.signal.aborted) return;
+          if (profile) {
+            let stored: RiderSession | null = null;
+            try { stored = parseRiderSession(JSON.parse(sessionStorage.getItem('sas_rider_session') ?? 'null')); } catch {}
+            setSession(stored?.id === profile.id ? {
+              ...profile, shiftStatus: stored.shiftStatus, loginTime: stored.loginTime,
+            } : profile);
+          } else {
+            setSession(null);
+            try { sessionStorage.removeItem('sas_rider_session'); } catch {}
+          }
+        })
+        .catch(() => {})
+        .finally(() => { if (!controller.signal.aborted) setCheckingSession(false); });
 
-      setIsOnline(navigator.onLine);
-      const handleOnline = () => {
-        setIsOnline(true);
-        replayOfflineQueue();
+      const handleOnline = () => setIsOnline(true);
+      const handleOffline = () => {
+        setIsOnline(false);
+        detailRequest.current++;
+        setSelectedDetailOrder(null);
+        setDetailError(true);
       };
-      const handleOffline = () => setIsOnline(false);
 
       window.addEventListener('online', handleOnline);
       window.addEventListener('offline', handleOffline);
 
       return () => {
+        controller.abort();
+        window.clearTimeout(setup);
         window.removeEventListener('online', handleOnline);
         window.removeEventListener('offline', handleOffline);
       };
     }
-  }, [replayOfflineQueue]);
+  }, []);
 
   // Periodic and on-mount sync
   useEffect(() => {
-    if (session) {
-      fetchOrders();
-    }
-  }, [session, fetchOrders]);
+    if (!session || !isOnline) return;
+    const timer = window.setTimeout(fetchOrders, 0);
+    return () => window.clearTimeout(timer);
+  }, [session, fetchOrders, isOnline]);
 
   // Realtime Supabase Subscription
   useEffect(() => {
@@ -149,39 +200,12 @@ export default function RiderPage() {
     };
   }, [session, fetchOrders]);
 
-  const queueOfflineAction = (action: {
-    orderId: string;
-    status: number;
-    paymentCollectedMethod?: string;
-  }) => {
-    try {
-      const rawQueue = localStorage.getItem('sas_rider_pending_mutations');
-      const queue = rawQueue ? JSON.parse(rawQueue) : [];
-      queue.push(action);
-      localStorage.setItem('sas_rider_pending_mutations', JSON.stringify(queue));
-    } catch {}
-  };
-
   // 4. Quick Bag Lookup
-  const handleLookupCode = async (code: string) => {
-    setIsSyncing(true);
-    try {
-      const res = await fetch(`/api/rider?code=${encodeURIComponent(code)}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.order) {
-          setSelectedDetailOrder(data.order);
-          setCurrentTab('detail');
-        }
-      } else {
-        const err = await res.json().catch(() => null);
-        alert(err?.error || (lang === 'ta' ? 'ஆர்டர் கிடைக்கவில்லை' : 'Order not found'));
-      }
-    } catch {
-      alert(lang === 'ta' ? 'நெட்வொர்க் பிழை' : 'Network error during lookup');
-    } finally {
-      setIsSyncing(false);
-    }
+  const handleLookupCode = (code: string) => {
+    detailId.current = null;
+    setSelectedDetailOrder(null);
+    setCurrentTab('detail');
+    void fetchDetail(new URLSearchParams({ code }).toString());
   };
 
   // 5. Shift Availability Toggle
@@ -195,117 +219,56 @@ export default function RiderPage() {
     } catch {}
   };
 
-  // 6. Stage 1: Confirm Pickup & Start Ride
-  const handleStartRide = async (orderId: string): Promise<boolean> => {
-    if (!session) return false;
-
-    // Optimistic UI update with rollback support
-    const prevActive = activeOrder;
-    const prevDetail = selectedDetailOrder;
-    setActiveOrder((prev) => (prev ? { ...prev, status: 2 } : null));
-    if (selectedDetailOrder && selectedDetailOrder.id === orderId) {
-      setSelectedDetailOrder((prev) => (prev ? { ...prev, status: 2 } : null));
-    }
-
-    if (!isOnline) {
-      queueOfflineAction({ orderId, status: 2 });
-      return true;
-    }
-
-    try {
-      const res = await fetch('/api/rider', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          orderId,
-          status: 2,
-          riderName: session.name,
-          riderPhone: session.phone,
-        }),
-      });
-
-      if (res.ok) {
-        fetchOrders();
-        return true;
-      }
-      // Rollback on server rejection
-      setActiveOrder(prevActive);
-      setSelectedDetailOrder(prevDetail);
-      return false;
-    } catch {
-      queueOfflineAction({ orderId, status: 2 });
-      return true;
-    }
-  };
-
-  // 7. Stage 2: Mark Order Delivered
-  const handleMarkDelivered = async (
+  const submittingStatus = React.useRef(false);
+  const submitStatus = async (
     orderId: string,
-    cashCollected: boolean
+    status: 2 | 3,
+    paymentCollectedMethod?: 'cash' | 'upi',
   ): Promise<boolean> => {
-    if (!session) return false;
+    if (!session || submittingStatus.current) return false;
+    if (!navigator.onLine) return false;
 
-    // Optimistic UI update with rollback support
-    const prevActive = activeOrder;
-    const prevDetail = selectedDetailOrder;
-    if (activeOrder && activeOrder.id === orderId) {
-      setActiveOrder(null);
-    }
-    if (selectedDetailOrder && selectedDetailOrder.id === orderId) {
-      setSelectedDetailOrder((prev) =>
-        prev ? { ...prev, status: 3, paymentStatus: 'paid' } : null
-      );
-    }
-
-    const payload = {
-      orderId,
-      status: 3,
-      paymentCollectedMethod: cashCollected ? 'cash' : 'upi',
-      riderName: session.name,
-      riderPhone: session.phone,
-    };
-
-    if (!isOnline) {
-      queueOfflineAction(payload);
-      return true;
-    }
-
+    submittingStatus.current = true;
     try {
-      const res = await fetch('/api/rider', {
+      const response = await fetch('/api/rider', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ orderId, status, paymentCollectedMethod }),
       });
-
-      if (res.ok) {
-        fetchOrders();
-        return true;
-      }
-      // Rollback on server rejection
-      setActiveOrder(prevActive);
-      setSelectedDetailOrder(prevDetail);
-      return false;
-    } catch {
-      queueOfflineAction(payload);
+      if (!response.ok) return false;
+      await fetchOrders();
       return true;
+    } catch {
+      return false;
+    } finally {
+      submittingStatus.current = false;
     }
   };
+
+  const handleStartRide = (orderId: string) => submitStatus(orderId, 2);
+  const handleMarkDelivered = (orderId: string, cashCollected: boolean) =>
+    submitStatus(orderId, 3, cashCollected && selectedDetailOrder?.paymentMethod === 'cod' ? 'cash' : undefined);
 
   // 8. Logout
   const handleLogout = async () => {
-    try {
-      await fetch('/api/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'logout' }),
-      });
-      sessionStorage.removeItem('sas_rider_session');
-    } catch {}
+    riderReadSequence.current++;
     setSession(null);
-    setActiveOrder(null);
-    setSelectedDetailOrder(null);
-    window.location.href = '/rider/login';
+    clearOrders();
+    try { sessionStorage.removeItem('sas_rider_session'); } catch {}
+    setLocking(true);
+    setSignOutError(false);
+    if (await signOutStaff()) window.location.replace('/rider/login');
+    else setSignOutError(true);
   };
+
+  if (locking) return (
+    <main className="p-6" role="status">
+      {signOutError ? (
+        <>Sign-out could not be confirmed. <button className="underline" onClick={handleLogout}>Retry sign-out</button></>
+      ) : 'Signing out…'}
+    </main>
+  );
+  if (checkingSession) return <main className="p-6" role="status">Checking session…</main>;
 
   // If unauthenticated, show Rider Login
   if (!session) {
@@ -418,13 +381,13 @@ export default function RiderPage() {
       </header>
 
       {/* Realtime / Offline Notification Banner */}
-      {notificationMsg && (
+      {hasLegacyUpdates && (
         <div
           role="status"
           aria-live="polite"
           className="bg-[#047857] text-white text-xs font-bold px-4 py-2 text-center"
         >
-          {notificationMsg}
+          {lang === 'ta' ? 'முந்தைய ஆஃப்லைன் டெலிவரி நிலைகளைச் சரிபார்க்கவும்.' : 'Review the delivery status of any earlier offline updates.'}
         </div>
       )}
 
@@ -433,43 +396,38 @@ export default function RiderPage() {
         {currentTab === 'detail' && selectedDetailOrder ? (
           <RiderOrderDetailView
             order={selectedDetailOrder}
-            onBack={() => setCurrentTab('home')}
+            onBack={closeDetail}
             onStartRide={handleStartRide}
             onMarkDelivered={handleMarkDelivered}
             onResetToNext={() => {
-              setSelectedDetailOrder(null);
-              setCurrentTab('home');
+              closeDetail();
               fetchOrders();
             }}
             isOnline={isOnline}
             lang={lang}
           />
+        ) : currentTab === 'detail' ? (
+          <div role="status">
+            <p>{detailError ? 'Order details are unavailable.' : 'Loading order details…'}</p>
+            <button className="underline" onClick={closeDetail}>Back to assignments</button>
+          </div>
         ) : currentTab === 'orders' ? (
           <RiderOrdersListView
             orders={orders}
-            onSelectOrder={(ord) => {
-              setSelectedDetailOrder(ord);
-              setCurrentTab('detail');
-            }}
+            onSelectOrder={(ord) => openDetail(ord.id)}
             onRefresh={fetchOrders}
             isSyncing={isSyncing}
             lang={lang}
           />
         ) : currentTab === 'earnings' ? (
           <RiderEarningsView
-            session={session}
-            orders={orders}
             lang={lang}
-            onDepositConfirmed={fetchOrders}
           />
         ) : currentTab === 'history' ? (
           <RiderHistoryView
             session={session}
             orders={orders}
-            onSelectOrder={(ord) => {
-              setSelectedDetailOrder(ord);
-              setCurrentTab('detail');
-            }}
+            onSelectOrder={(ord) => openDetail(ord.id)}
             lang={lang}
           />
         ) : currentTab === 'notifications' ? (
@@ -493,10 +451,7 @@ export default function RiderPage() {
             isOnline={isOnline}
             isSyncing={isSyncing}
             onRefresh={fetchOrders}
-            onSelectOrder={(ord) => {
-              setSelectedDetailOrder(ord);
-              setCurrentTab('detail');
-            }}
+            onSelectOrder={(ord) => openDetail(ord.id)}
             onLookupCode={handleLookupCode}
             onToggleShiftStatus={handleToggleShiftStatus}
             lang={lang}

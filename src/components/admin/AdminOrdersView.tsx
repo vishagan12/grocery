@@ -1,6 +1,9 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import { downloadCsv } from '@/lib/csv';
+
+import { orderBagCode } from '@/lib/order-utils';
+import React, { useState, useMemo } from 'react';
 import {
   Search,
   Filter,
@@ -37,9 +40,11 @@ import { PageHeader } from './PageHeader';
 
 export interface AdminOrdersViewProps {
   orders: AdminOrderData[];
+  pendingStatuses: Record<string, unknown>;
   onUpdateStatus: (orderId: string, status: number, paymentStatus?: string) => Promise<void>;
-  onAssignRider: (orderId: string, riderName: string, riderPhone: string) => Promise<void>;
-  onCancelOrder: (orderId: string, reason: string) => Promise<void>;
+  assignableRiders: { id: string; name: string }[];
+  onAssignRider: (orderId: string, riderId: string, expectedRiderId?: string) => Promise<boolean>;
+  onCancelOrder: (orderId: string, reason: string, expectedStatus: number) => Promise<boolean>;
   onPrintOrder: (order: AdminOrderData) => void;
   onRefresh: () => void;
   packedItems: Record<string, Record<string, boolean>>;
@@ -50,8 +55,10 @@ export interface AdminOrdersViewProps {
 
 export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
   orders,
+  pendingStatuses,
   onUpdateStatus,
   onAssignRider,
+  assignableRiders,
   onCancelOrder,
   onPrintOrder,
   onRefresh,
@@ -74,22 +81,11 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
   // Bulk Selection
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
 
-  // Selected Order for Detail Drawer
-  const [selectedOrder, setSelectedOrder] = useState<AdminOrderData | null>(null);
-
-  // Sync initialSelectedOrderId from parent dashboard
-  useEffect(() => {
-    if (initialSelectedOrderId) {
-      const target = orders.find((o) => o.id === initialSelectedOrderId);
-      if (target) {
-        setSelectedOrder(target);
-      }
-    }
-  }, [initialSelectedOrderId, orders]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedOrder = orders.find((order) => order.id === (selectedId ?? initialSelectedOrderId)) ?? null;
 
   // Rider Assignment State in Detail
-  const [riderNameInput, setRiderNameInput] = useState('');
-  const [riderPhoneInput, setRiderPhoneInput] = useState('');
+  const [selectedRiderId, setSelectedRiderId] = useState('');
   const [isAssigningRider, setIsAssigningRider] = useState(false);
 
   // Cancel Confirmation Modal State
@@ -97,35 +93,6 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
   const [orderToCancel, setOrderToCancel] = useState<AdminOrderData | null>(null);
   const [cancelReason, setCancelReason] = useState('Customer cancelled before dispatch');
   const [isCancelling, setIsCancelling] = useState(false);
-
-  // Optimistic Row Status Transitions & Error/Retry
-  const [rowStatusUpdates, setRowStatusUpdates] = useState<
-    Record<string, { loading?: boolean; error?: boolean; targetStatus: number; paymentStatus?: string }>
-  >({});
-  const [statusErrorMessage, setStatusErrorMessage] = useState<string | null>(null);
-
-  const handleOptimisticUpdateStatus = async (orderId: string, targetStatus: number, paymentStatus?: string) => {
-    setStatusErrorMessage(null);
-    setRowStatusUpdates((prev) => ({
-      ...prev,
-      [orderId]: { loading: true, error: false, targetStatus, paymentStatus },
-    }));
-
-    try {
-      await onUpdateStatus(orderId, targetStatus, paymentStatus);
-      setRowStatusUpdates((prev) => {
-        const next = { ...prev };
-        delete next[orderId];
-        return next;
-      });
-    } catch {
-      setStatusErrorMessage(`Failed to update status for order #${orderId}. Please retry.`);
-      setRowStatusUpdates((prev) => ({
-        ...prev,
-        [orderId]: { loading: false, error: true, targetStatus, paymentStatus },
-      }));
-    }
-  };
 
   // Status Tabs Definition with Counts
   const statusTabs = useMemo(() => {
@@ -234,13 +201,13 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
       'Status',
     ];
     const rows = filteredOrders.map((o) => [
-      `"${o.id}"`,
-      `"${new Date(o.createdAt).toLocaleString()}"`,
-      `"${o.customerName}"`,
-      `"${o.phone}"`,
+      o.id,
+      new Date(o.createdAt).toLocaleString(),
+      o.customerName,
+      o.phone,
       o.isForSomeoneElse ? 'YES' : 'NO',
-      `"${o.recipientName || ''}"`,
-      `"${o.address.replace(/"/g, '""')}"`,
+      o.recipientName || '',
+      o.address,
       o.distanceKm,
       o.items.length,
       o.total,
@@ -256,14 +223,7 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
         : 'CANCELLED',
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `SriAmman_Orders_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadCsv(`SriAmman_Orders_${new Date().toISOString().slice(0, 10)}.csv`, [headers, ...rows]);
   };
 
   return (
@@ -335,7 +295,7 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
             }}
           >
             <option value="all">Payment: All Methods</option>
-            <option value="upi">Payment: UPI Online Paid</option>
+            <option value="upi">Payment: UPI</option>
             <option value="cod">Payment: COD Cash Due</option>
           </Select>
 
@@ -464,7 +424,7 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                 </tr>
               ) : (
                 paginatedOrders.map((ord) => {
-                  const bagPin = ord.id.replace(/\D/g, '').slice(-4) || 'BAG';
+                  const bagPin = orderBagCode(ord.id);
                   const isSelected = selectedOrderIds.includes(ord.id);
 
                   return (
@@ -489,7 +449,7 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                       <td className="p-3.5">
                         <div className="flex flex-col gap-1">
                           <button
-                            onClick={() => setSelectedOrder(ord)}
+                            onClick={() => setSelectedId(ord.id)}
                             className="font-mono font-bold text-sm text-slate-900 hover:text-[#047857] text-left underline decoration-slate-300 underline-offset-2"
                           >
                             {ord.id}
@@ -574,6 +534,7 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                             <Button
                               variant="primary"
                               size="sm"
+                              disabled={Boolean(pendingStatuses[ord.id])}
                               onClick={() => onUpdateStatus(ord.id, 1)}
                               icon={<PackageCheck className="w-3.5 h-3.5" />}
                               title="Mark Bagged &amp; Ready for Pickup"
@@ -585,6 +546,7 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                             <Button
                               variant="secondary"
                               size="sm"
+                              disabled={Boolean(pendingStatuses[ord.id])}
                               onClick={() => onUpdateStatus(ord.id, 2)}
                               icon={<Bike className="w-3.5 h-3.5" />}
                               title="Dispatch on Bike"
@@ -596,7 +558,8 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                             <Button
                               variant="primary"
                               size="sm"
-                              onClick={() => onUpdateStatus(ord.id, 3, 'paid')}
+                              disabled={Boolean(pendingStatuses[ord.id])}
+                              onClick={() => onUpdateStatus(ord.id, 3)}
                               icon={<CheckCircle2 className="w-3.5 h-3.5" />}
                               title="Mark Delivered &amp; Settled"
                             >
@@ -613,7 +576,7 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => setSelectedOrder(ord)}
+                            onClick={() => setSelectedId(ord.id)}
                           >
                             Details
                           </Button>
@@ -635,7 +598,7 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
             </div>
           ) : (
             paginatedOrders.map((ord) => {
-              const bagPin = ord.id.replace(/\D/g, '').slice(-4) || 'BAG';
+              const bagPin = orderBagCode(ord.id);
 
               return (
                 <div key={ord.id} className="p-4 space-y-3">
@@ -677,7 +640,8 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                       <Button
                         variant="primary"
                         size="sm"
-                        onClick={() => onUpdateStatus(ord.id, 1)}
+                        disabled={Boolean(pendingStatuses[ord.id])}
+                              onClick={() => onUpdateStatus(ord.id, 1)}
                         className="col-span-2"
                       >
                         Pack &amp; Bag
@@ -687,7 +651,8 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                       <Button
                         variant="secondary"
                         size="sm"
-                        onClick={() => onUpdateStatus(ord.id, 2)}
+                        disabled={Boolean(pendingStatuses[ord.id])}
+                              onClick={() => onUpdateStatus(ord.id, 2)}
                         className="col-span-2"
                       >
                         Dispatch
@@ -697,7 +662,8 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                       <Button
                         variant="primary"
                         size="sm"
-                        onClick={() => onUpdateStatus(ord.id, 3, 'paid')}
+                        disabled={Boolean(pendingStatuses[ord.id])}
+                              onClick={() => onUpdateStatus(ord.id, 3)}
                         className="col-span-2"
                       >
                         Mark Delivered
@@ -714,7 +680,7 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={() => setSelectedOrder(ord)}
+                      onClick={() => setSelectedId(ord.id)}
                     >
                       Details
                     </Button>
@@ -765,7 +731,7 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
         <SideDrawer
           isOpen={Boolean(selectedOrder)}
           onClose={() => {
-            setSelectedOrder(null);
+            setSelectedId(null);
             onClearSelectedOrder?.();
           }}
           title={`Order Details • ${selectedOrder.id}`}
@@ -787,9 +753,9 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                     variant="primary"
                     size="sm"
                     className="flex-1"
+                    disabled={Boolean(pendingStatuses[selectedOrder.id])}
                     onClick={async () => {
                       await onUpdateStatus(selectedOrder.id, 1);
-                      setSelectedOrder({ ...selectedOrder, status: 1 });
                     }}
                     icon={<PackageCheck className="w-4 h-4" />}
                   >
@@ -801,9 +767,9 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                     variant="secondary"
                     size="sm"
                     className="flex-1"
+                    disabled={Boolean(pendingStatuses[selectedOrder.id])}
                     onClick={async () => {
                       await onUpdateStatus(selectedOrder.id, 2);
-                      setSelectedOrder({ ...selectedOrder, status: 2 });
                     }}
                     icon={<Bike className="w-4 h-4" />}
                   >
@@ -815,13 +781,26 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                     variant="primary"
                     size="sm"
                     className="flex-1"
+                    disabled={Boolean(pendingStatuses[selectedOrder.id])}
                     onClick={async () => {
-                      await onUpdateStatus(selectedOrder.id, 3, 'paid');
-                      setSelectedOrder({ ...selectedOrder, status: 3, paymentStatus: 'paid' });
+                      await onUpdateStatus(selectedOrder.id, 3);
                     }}
                     icon={<CheckCircle2 className="w-4 h-4" />}
                   >
                     Confirm Delivery
+                  </Button>
+                )}
+                {selectedOrder.status === 3 && selectedOrder.paymentMethod === 'cod' && selectedOrder.paymentStatus === 'pending' && (
+                  <Button
+                    size="sm"
+                    disabled={Boolean(pendingStatuses[selectedOrder.id])}
+                    onClick={() => {
+                      if (window.confirm('Confirm cash was collected for this order?')) {
+                        void onUpdateStatus(selectedOrder.id, 3, 'paid');
+                      }
+                    }}
+                  >
+                    Confirm COD Cash
                   </Button>
                 )}
                 <Button
@@ -842,7 +821,7 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                   Rider Bag Hand-off PIN
                 </span>
                 <span className="text-2xl font-mono font-extrabold tracking-wider">
-                  PICKUP CODE: {selectedOrder.id.replace(/\D/g, '').slice(-4) || 'BAG'}
+                  PICKUP CODE: {orderBagCode(selectedOrder.id)}
                 </span>
               </div>
             )}
@@ -933,37 +912,31 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                 </div>
               ) : (
                 <p className="text-xs text-slate-500">
-                  No dedicated rider assigned yet. Will be auto-claimed at dock.
+                  No rider assigned.
                 </p>
               )}
 
               {(!selectedOrder.assignedRiderName || isAssigningRider) && (
                 <div className="space-y-2 pt-1 border-t border-slate-100">
-                  <Input
-                    placeholder="Rider Name (e.g. Murugan M)"
-                    value={riderNameInput}
-                    onChange={(e) => setRiderNameInput(e.target.value)}
-                  />
-                  <Input
-                    placeholder="Rider Mobile (e.g. 9443212345)"
-                    value={riderPhoneInput}
-                    onChange={(e) => setRiderPhoneInput(e.target.value)}
-                  />
+                  <label className="block text-xs font-semibold">
+                    Active rider
+                    <select className="block w-full border rounded p-2" value={selectedRiderId}
+                      onChange={(event) => setSelectedRiderId(event.target.value)}>
+                      <option value="">Choose a rider</option>
+                      {assignableRiders.filter((rider) => rider.id !== selectedOrder.assignedRiderId)
+                        .map((rider) => <option key={rider.id} value={rider.id}>{rider.name}</option>)}
+                    </select>
+                  </label>
                   <Button
                     variant="secondary"
                     size="sm"
                     className="w-full"
                     onClick={async () => {
-                      if (!riderNameInput.trim()) return;
-                      await onAssignRider(selectedOrder.id, riderNameInput, riderPhoneInput);
-                      setSelectedOrder({
-                        ...selectedOrder,
-                        assignedRiderName: riderNameInput,
-                        assignedRiderPhone: riderPhoneInput,
-                      });
+                      if (!selectedRiderId) return;
+                      if (selectedOrder.assignedRiderId && !window.confirm('Replace the current rider assignment?')) return;
+                      if (!await onAssignRider(selectedOrder.id, selectedRiderId, selectedOrder.assignedRiderId)) return;
                       setIsAssigningRider(false);
-                      setRiderNameInput('');
-                      setRiderPhoneInput('');
+                      setSelectedRiderId('');
                     }}
                   >
                     Save Assigned Rider
@@ -1039,21 +1012,23 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                 <div className="pt-1">
                   <span
                     className={`inline-block px-2 py-0.5 rounded font-mono text-[10px] font-bold ${
-                      selectedOrder.paymentMethod === 'upi'
+                      selectedOrder.paymentStatus === 'paid'
                         ? 'bg-[#97F5CC] text-[#002115]'
                         : 'bg-[#FFDCC3] text-[#2F1500]'
                     }`}
                   >
-                    {selectedOrder.paymentMethod === 'upi'
-                      ? 'PAID ONLINE VIA UPI'
-                      : `COLLECT COD CASH: ₹${selectedOrder.total}`}
+                    {selectedOrder.paymentStatus === 'paid'
+                      ? 'PAYMENT RECORDED'
+                      : selectedOrder.paymentStatus === 'pending' && selectedOrder.paymentMethod === 'cod'
+                        ? `COLLECT COD CASH: ₹${selectedOrder.total}`
+                        : `PAYMENT ${selectedOrder.paymentStatus.toUpperCase()}`}
                   </span>
                 </div>
               </div>
             </div>
 
             {/* Cancel / Refund Action */}
-            {selectedOrder.status !== 3 && selectedOrder.status !== 4 && (
+            {selectedOrder.status < 2 && selectedOrder.paymentStatus !== 'paid' && !pendingStatuses[selectedOrder.id] && (
               <div className="pt-2">
                 <Button
                   variant="danger"
@@ -1089,11 +1064,7 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
           if (!orderToCancel) return;
           setIsCancelling(true);
           try {
-            await onCancelOrder(orderToCancel.id, cancelReason);
-            setCancelModalOpen(false);
-            if (selectedOrder?.id === orderToCancel.id) {
-              setSelectedOrder({ ...selectedOrder, status: 4 });
-            }
+            if (await onCancelOrder(orderToCancel.id, cancelReason, orderToCancel.status)) setCancelModalOpen(false);
           } finally {
             setIsCancelling(false);
           }

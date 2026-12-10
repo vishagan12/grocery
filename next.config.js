@@ -2,23 +2,32 @@
 
 // Content Security Policy directives:
 // Permits Supabase auth/storage/realtime, Google authentication & maps, Unsplash imagery, and inline styles for animations
+const isProduction = process.env.NODE_ENV === 'production';
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+  ? new URL(process.env.NEXT_PUBLIC_SUPABASE_URL)
+  : null;
+const supabaseOrigin = supabaseUrl?.origin ?? '';
+const supabaseRealtime = supabaseUrl
+  ? `${supabaseUrl.protocol === 'https:' ? 'wss:' : 'ws:'}//${supabaseUrl.host}`
+  : '';
+
 const cspHeader = `
   default-src 'self';
-  script-src 'self' 'unsafe-inline' 'unsafe-eval' https://accounts.google.com https://apis.google.com https://challenges.cloudflare.com;
+  script-src 'self' 'unsafe-inline'${isProduction ? '' : " 'unsafe-eval'"} https://accounts.google.com https://apis.google.com https://challenges.cloudflare.com;
   style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
-  img-src 'self' blob: data: https://images.unsplash.com https://plus.unsplash.com https://*.supabase.co https://lh3.googleusercontent.com https://maps.googleapis.com https://maps.gstatic.com;
+  img-src 'self' blob: data: https://images.unsplash.com https://plus.unsplash.com ${supabaseOrigin} https://lh3.googleusercontent.com https://maps.googleapis.com https://maps.gstatic.com;
   font-src 'self' data: https://fonts.gstatic.com;
-  connect-src 'self' https://*.supabase.co wss://*.supabase.co https://accounts.google.com https://maps.googleapis.com https://api.upstash.com https://challenges.cloudflare.com https://*.sentry.io https://*.ingest.sentry.io https://*.ingest.us.sentry.io https://*.ingest.de.sentry.io;
+  connect-src 'self' ${supabaseOrigin} ${supabaseRealtime} https://accounts.google.com https://maps.googleapis.com https://challenges.cloudflare.com https://*.sentry.io https://*.ingest.sentry.io https://*.ingest.us.sentry.io https://*.ingest.de.sentry.io;
   frame-src 'self' https://accounts.google.com https://challenges.cloudflare.com;
   object-src 'none';
   base-uri 'self';
   form-action 'self';
   frame-ancestors 'none';
-  block-all-mixed-content;
-  upgrade-insecure-requests;
+  ${isProduction ? 'block-all-mixed-content; upgrade-insecure-requests;' : ''}
 `.replace(/\s{2,}/g, ' ').trim();
 
 const nextConfig = {
+  allowedDevOrigins: ['127.0.0.1', '192.168.0.2'],
   compress: true,
   experimental: {
     optimizePackageImports: ['lucide-react'],
@@ -34,10 +43,12 @@ const nextConfig = {
         protocol: 'https',
         hostname: 'plus.unsplash.com',
       },
-      {
-        protocol: 'https',
-        hostname: '*.supabase.co',
-      },
+      ...(supabaseUrl ? [{
+        protocol: supabaseUrl.protocol.slice(0, -1),
+        hostname: supabaseUrl.hostname,
+        port: supabaseUrl.port,
+        pathname: '/storage/v1/object/public/product-images/**',
+      }] : []),
     ],
   },
   async headers() {

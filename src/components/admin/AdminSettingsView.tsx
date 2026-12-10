@@ -71,22 +71,25 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
 
   // Restore saved store settings from localStorage
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const savedSettings = localStorage.getItem('sas_store_settings');
-      if (savedSettings) {
-        try {
-          const parsed = JSON.parse(savedSettings);
-          if (parsed.storeName) setStoreName(parsed.storeName);
-          if (parsed.storeTaglineTa) setStoreTaglineTa(parsed.storeTaglineTa);
-          if (parsed.storeAddress) setStoreAddress(parsed.storeAddress);
-          if (parsed.storePhone) setStorePhone(parsed.storePhone);
-          if (parsed.gstin) setGstin(parsed.gstin);
-          if (parsed.receiptFooter) setReceiptFooter(parsed.receiptFooter);
-          if (parsed.openTime) setOpenTime(parsed.openTime);
-          if (parsed.closeTime) setCloseTime(parsed.closeTime);
-        } catch {}
+    const timer = window.setTimeout(() => {
+      if (typeof window !== 'undefined') {
+        const savedSettings = localStorage.getItem('sas_store_settings');
+        if (savedSettings) {
+          try {
+            const parsed = JSON.parse(savedSettings);
+            if (parsed.storeName) setStoreName(parsed.storeName);
+            if (parsed.storeTaglineTa) setStoreTaglineTa(parsed.storeTaglineTa);
+            if (parsed.storeAddress) setStoreAddress(parsed.storeAddress);
+            if (parsed.storePhone) setStorePhone(parsed.storePhone);
+            if (parsed.gstin) setGstin(parsed.gstin);
+            if (parsed.receiptFooter) setReceiptFooter(parsed.receiptFooter);
+            if (parsed.openTime) setOpenTime(parsed.openTime);
+            if (parsed.closeTime) setCloseTime(parsed.closeTime);
+          } catch {}
+        }
       }
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   const handleFieldChange = (setter: React.Dispatch<React.SetStateAction<string>>, value: string) => {
@@ -174,14 +177,14 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
       {/* Header */}
       <PageHeader
         title="Store Settings & POS Kiosk"
-        subtitle="Manage store operating hours, 80mm ESC/POS thermal receipt formatting, and audio chimes."
+        subtitle="Control live ordering and save receipt, audio and hours preferences for this browser."
       />
 
       {/* Success Save Notification */}
       {saveSuccessToast && (
         <div className="p-4 rounded-2xl bg-[#F1F9EC] border border-[#76CA3E]/40 text-[#143B0D] text-sm font-bold flex items-center gap-2.5 animate-scale-up shadow-xs">
           <CheckCircle2 className="w-5 h-5 text-[#047857]" />
-          <span>Store settings and thermal receipt layout saved successfully!</span>
+          <span>Preferences saved on this browser.</span>
         </div>
       )}
 
@@ -194,7 +197,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
             </div>
             <div>
               <h3 className="font-extrabold text-[#0F172A] text-base">Store Operations &amp; Status</h3>
-              <p className="text-xs text-slate-500">Live ordering switch and daily dispatch windows</p>
+              <p className="text-xs text-slate-500">The live switch controls ordering. The hours below are local notes.</p>
             </div>
           </div>
 

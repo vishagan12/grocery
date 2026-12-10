@@ -217,10 +217,10 @@ export const RiderOrdersListView: React.FC<RiderOrdersListViewProps> = ({
 
                   <span
                     className={`font-mono font-black text-xs px-2.5 py-1 rounded-lg uppercase ${
-                      isCOD ? 'bg-[#FFDCC3] text-[#2F1500]' : 'bg-[#97F5CC] text-[#002115]'
+                      order.paymentStatus === 'paid' ? 'bg-[#97F5CC] text-[#002115]' : 'bg-[#FFDCC3] text-[#2F1500]'
                     }`}
                   >
-                    {isCOD ? `Collect ₹${order.total}` : 'UPI PAID'}
+                    {isCOD ? `Collect ₹${order.total}` : order.paymentStatus === 'paid' ? 'Paid' : 'Payment pending'}
                   </span>
                 </div>
 

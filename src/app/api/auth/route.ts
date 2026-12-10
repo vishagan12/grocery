@@ -1,7 +1,7 @@
+import { readRequestJson } from '@/lib/requestBody';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { createServerClient } from '@supabase/ssr';
-import { riderUsernameToSyntheticEmail } from '@/lib/serverAuth';
+import { createServerSupabaseClient, riderUsernameToSyntheticEmail } from '@/lib/serverAuth';
 import {
   RATE_LIMITS,
   checkRateLimit,
@@ -9,7 +9,6 @@ import {
   getClientIp,
   verifyBotProtection,
 } from '@/lib/rateLimit';
-import { logger, handleApiError } from '@/lib/logger';
 
 const AuthActionSchema = z.object({
   action: z.enum([
@@ -36,7 +35,8 @@ const AuthActionSchema = z.object({
 export async function POST(req: NextRequest) {
   try {
     const ip = getClientIp(req);
-    const rawBody = await req.json();
+    const rawBody = await readRequestJson(req);
+    if (rawBody instanceof NextResponse) return rawBody;
     const parsed = AuthActionSchema.safeParse(rawBody);
     if (!parsed.success) {
       const issueMsg = parsed.error.issues[0]?.message || 'Invalid auth payload format';
@@ -58,27 +58,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-    const supabaseUrl = rawUrl.replace(/\/rest\/v1\/?$/, '').replace(/\/+$/, '');
-    const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
-
-    let res = NextResponse.json({ success: true });
-
-    const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
-      cookies: {
-        getAll() {
-          return req.cookies.getAll();
-        },
-        setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) => {
-            req.cookies.set(name, value);
-          });
-          res = NextResponse.json({ success: true });
-          cookiesToSet.forEach(({ name, value, options }) => {
-            res.cookies.set(name, value, options);
-          });
-        },
-      },
+    const res = NextResponse.json({ success: true }, { headers: { 'Cache-Control': 'private, no-store' } });
+    const supabase = createServerSupabaseClient(req, (cookiesToSet, headers) => {
+      for (const { name, value, options } of cookiesToSet) {
+        req.cookies.set(name, value);
+        res.cookies.set(name, value, options);
+      }
+      Object.entries(headers).forEach(([name, value]) => res.headers.set(name, value));
     });
 
     // 1. Customer: Google OAuth URL initiation
@@ -93,10 +79,10 @@ export async function POST(req: NextRequest) {
       });
 
       if (error || !data.url) {
-        return NextResponse.json({ error: error?.message || 'Failed to initiate Google sign in' }, { status: 400 });
+        return NextResponse.json({ error: 'Failed to initiate Google sign in' }, { status: 400 });
       }
 
-      return NextResponse.json({ url: data.url });
+      return NextResponse.json({ url: data.url }, { headers: res.headers });
     }
 
     // 2. Customer: Send Phone OTP
@@ -114,13 +100,13 @@ export async function POST(req: NextRequest) {
       // IP limit check
       const rlIp = await checkRateLimit(RATE_LIMITS.OTP_SEND_IP, ip);
       if (!rlIp.success) {
-        return createRateLimitResponse(rlIp.retryAfterSeconds, 'Too many OTP requests from this IP. Please wait.');
+        return createRateLimitResponse(rlIp, 'Too many OTP requests from this IP. Please wait.');
       }
 
       // Phone limit check
       const rlPhone = await checkRateLimit(RATE_LIMITS.OTP_SEND_PHONE, formattedPhone);
       if (!rlPhone.success) {
-        return createRateLimitResponse(rlPhone.retryAfterSeconds, 'Too many OTP requests for this phone number. Please wait.');
+        return createRateLimitResponse(rlPhone, 'Too many OTP requests for this phone number. Please wait.');
       }
 
       const { error } = await supabase.auth.signInWithOtp({
@@ -128,7 +114,7 @@ export async function POST(req: NextRequest) {
       });
 
       if (error) {
-        return NextResponse.json({ error: error?.message || 'Failed to send OTP' }, { status: 400 });
+        return NextResponse.json({ error: 'Failed to send OTP' }, { status: 400 });
       }
 
       return NextResponse.json({ success: true, message: 'OTP sent successfully' });
@@ -150,7 +136,7 @@ export async function POST(req: NextRequest) {
 
       const rlVerify = await checkRateLimit(RATE_LIMITS.OTP_VERIFY_PHONE, formattedPhone);
       if (!rlVerify.success) {
-        return createRateLimitResponse(rlVerify.retryAfterSeconds, 'Too many OTP verification attempts. Please wait.');
+        return createRateLimitResponse(rlVerify, 'Too many OTP verification attempts. Please wait.');
       }
 
       const { data, error } = await supabase.auth.verifyOtp({
@@ -160,7 +146,7 @@ export async function POST(req: NextRequest) {
       });
 
       if (error || !data.user) {
-        return NextResponse.json({ error: error?.message || 'Invalid or expired OTP' }, { status: 401 });
+        return NextResponse.json({ error: 'Invalid or expired OTP' }, { status: 401 });
       }
 
       // Update customer profile metadata if provided
@@ -197,7 +183,7 @@ export async function POST(req: NextRequest) {
       const identifier = `${ip}:${email.trim().toLowerCase()}`;
       const rlLogin = await checkRateLimit(RATE_LIMITS.LOGIN, identifier);
       if (!rlLogin.success) {
-        return createRateLimitResponse(rlLogin.retryAfterSeconds, 'Too many login attempts. Account locked for 15 minutes.');
+        return createRateLimitResponse(rlLogin, 'Too many login attempts. Account locked for 15 minutes.');
       }
 
       const { data, error } = await supabase.auth.signInWithPassword({
@@ -217,7 +203,7 @@ export async function POST(req: NextRequest) {
         .maybeSingle();
 
       if (roleRow?.role !== 'admin') {
-        await supabase.auth.signOut();
+        await supabase.auth.signOut({ scope: 'local' });
         return NextResponse.json({ error: 'Access denied: Admin role required' }, { status: 403 });
       }
 
@@ -231,13 +217,12 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Username and password required' }, { status: 400 });
       }
 
-      const identifier = `${ip}:${username.trim().toLowerCase()}`;
+      const syntheticEmail = riderUsernameToSyntheticEmail(username);
+      const identifier = `${ip}:${syntheticEmail}`;
       const rlLogin = await checkRateLimit(RATE_LIMITS.LOGIN, identifier);
       if (!rlLogin.success) {
-        return createRateLimitResponse(rlLogin.retryAfterSeconds, 'Too many login attempts. Account locked for 15 minutes.');
+        return createRateLimitResponse(rlLogin, 'Too many login attempts. Account locked for 15 minutes.');
       }
-
-      const syntheticEmail = riderUsernameToSyntheticEmail(username);
 
       const { data, error } = await supabase.auth.signInWithPassword({
         email: syntheticEmail,
@@ -256,18 +241,18 @@ export async function POST(req: NextRequest) {
         .maybeSingle();
 
       if (roleRow?.role !== 'rider') {
-        await supabase.auth.signOut();
+        await supabase.auth.signOut({ scope: 'local' });
         return NextResponse.json({ error: 'Access denied: Rider role required' }, { status: 403 });
       }
 
       const { data: riderProfile } = await supabase
         .from('riders')
-        .select('id, full_name, username, phone, is_active')
+        .select('id, full_name, username, phone, vehicle_info, is_active')
         .eq('user_id', data.user.id)
         .maybeSingle();
 
       if (!riderProfile?.is_active) {
-        await supabase.auth.signOut();
+        await supabase.auth.signOut({ scope: 'local' });
         return NextResponse.json({ error: 'Rider account is deactivated. Contact store admin.' }, { status: 403 });
       }
 
@@ -279,6 +264,7 @@ export async function POST(req: NextRequest) {
             name: riderProfile.full_name,
             username: riderProfile.username,
             phone: riderProfile.phone,
+            vehicle: riderProfile.vehicle_info,
           },
         },
         { headers: res.headers }
@@ -287,11 +273,10 @@ export async function POST(req: NextRequest) {
 
     // 6. Logout / Logout Everywhere
     if (action === 'logout') {
-      if (scope === 'global' || scope === 'others') {
-        await supabase.auth.signOut({ scope: scope as 'global' | 'others' });
-      } else {
-        await supabase.auth.signOut();
-      }
+      const { error } = await supabase.auth.signOut(
+        scope === 'global' || scope === 'others' ? { scope } : { scope: 'local' }
+      );
+      if (error) return NextResponse.json({ error: 'Could not sign out' }, { status: 503, headers: res.headers });
       return res;
     }
 

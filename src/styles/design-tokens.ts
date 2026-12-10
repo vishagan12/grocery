@@ -1,6 +1,6 @@
 /**
  * Sri Amman Supermarket — Design System Tokens
- * RULE 1 PALETTE LOCK: All colors strictly mirror PROGRESS-ADMIN.md.
+ * RULE 1 PALETTE LOCK: Preserve the palette documented in docs/local/PROGRESS-ADMIN.md.
  * Derived shades use alpha transparencies or existing palette neutrals.
  */
 

@@ -5,7 +5,7 @@ import Script from 'next/script';
 import { FB_PIXEL_ID } from '@/lib/metaPixel';
 
 export default function MetaPixel() {
-  if (!FB_PIXEL_ID) {
+  if (!/^\d{8,24}$/.test(FB_PIXEL_ID)) {
     return null;
   }
 

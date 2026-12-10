@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createServerClient, type CookieOptions } from '@supabase/ssr';
+import { createServerClient, type SetAllCookies } from '@supabase/ssr';
 import { createClient } from '@supabase/supabase-js';
+import type { Database } from '@/lib/database.types';
 
 export interface AuthContext {
   user: any;
@@ -12,7 +13,7 @@ export interface AuthContext {
  * Creates a server-side Supabase client from request cookies with session verification.
  * Uses getUser() to cryptographically validate the JWT against Supabase Auth.
  */
-export function createServerSupabaseClient(req: NextRequest) {
+export function createServerSupabaseClient(req: NextRequest, setAll: SetAllCookies = () => {}) {
   const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
   const supabaseUrl = rawUrl.replace(/\/rest\/v1\/?$/, '').replace(/\/+$/, '');
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -22,9 +23,7 @@ export function createServerSupabaseClient(req: NextRequest) {
       getAll() {
         return req.cookies.getAll();
       },
-      setAll() {
-        // Read-only server client when instantiated purely for context
-      },
+      setAll,
     },
   });
 }
@@ -34,7 +33,7 @@ export function createServerSupabaseClient(req: NextRequest) {
  * Strictly server-only. Used solely where bypassing RLS is indispensable
  * (creating rider auth accounts, admin password resets, webhook replay logging).
  */
-let cachedAdminClient: any = null;
+let cachedAdminClient: ReturnType<typeof createClient<Database>> | null = null;
 
 export function createServerAdminClient() {
   if (cachedAdminClient) return cachedAdminClient;
@@ -47,7 +46,7 @@ export function createServerAdminClient() {
     throw new Error('SUPABASE_SERVICE_ROLE_KEY is not configured on the server');
   }
 
-  cachedAdminClient = createClient(supabaseUrl, serviceRoleKey, {
+  cachedAdminClient = createClient<Database>(supabaseUrl, serviceRoleKey, {
     auth: {
       autoRefreshToken: false,
       persistSession: false,
@@ -60,12 +59,14 @@ export function createServerAdminClient() {
 /**
  * Verifies session and fetches caller's role from public.user_roles.
  */
-export async function getVerifiedUserAndRole(req: NextRequest): Promise<{
+export async function getVerifiedUserAndRole(
+  req: NextRequest,
+  supabaseClient = createServerSupabaseClient(req)
+): Promise<{
   user: any | null;
   role: string | null;
   supabaseClient: ReturnType<typeof createServerClient>;
 }> {
-  const supabaseClient = createServerSupabaseClient(req);
   const { data: { user }, error } = await supabaseClient.auth.getUser();
 
   if (error || !user) {
@@ -90,8 +91,8 @@ export async function getVerifiedUserAndRole(req: NextRequest): Promise<{
  * Route protection helper: Requires verified admin role.
  * Returns 401 if unauthenticated, 403 if not admin, or AuthContext on success.
  */
-export async function requireAdmin(req: NextRequest): Promise<AuthContext | NextResponse> {
-  const { user, role, supabaseClient } = await getVerifiedUserAndRole(req);
+export async function requireAdmin(req: NextRequest, client?: AuthContext['supabase']): Promise<AuthContext | NextResponse> {
+  const { user, role, supabaseClient } = await getVerifiedUserAndRole(req, client);
 
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized: Authentication required' }, { status: 401 });
@@ -112,8 +113,8 @@ export async function requireAdmin(req: NextRequest): Promise<AuthContext | Next
  * Route protection helper: Requires verified rider role.
  * Returns 401 if unauthenticated, 403 if not rider, or AuthContext on success.
  */
-export async function requireRider(req: NextRequest): Promise<(AuthContext & { riderProfile: any }) | NextResponse> {
-  const { user, role, supabaseClient } = await getVerifiedUserAndRole(req);
+export async function requireRider(req: NextRequest, client?: AuthContext['supabase']): Promise<(AuthContext & { riderProfile: any }) | NextResponse> {
+  const { user, role, supabaseClient } = await getVerifiedUserAndRole(req, client);
 
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized: Authentication required' }, { status: 401 });

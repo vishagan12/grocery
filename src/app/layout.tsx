@@ -29,6 +29,7 @@ export const metadata: Metadata = {
   description:
     'Order fresh vegetables, Ponni boiled rice, dals, cooking oils, Aavin milk, and daily essentials online from Sri Amman Supermarket, Madurai. Fast doorstep delivery within 3 km. மதுரையில் விரைவான மளிகை டெலிவரி.',
   applicationName: 'Sri Amman Supermarket',
+  icons: { icon: '/icon.svg' },
   keywords: [
     'Sri Amman Supermarket',
     'Madurai supermarket online',
